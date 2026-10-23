@@ -1,0 +1,21 @@
+[
+  "tests/test_ais_messages.py::test_build_subscription",
+  "tests/test_ais_messages.py::test_class_b_position_report_has_undefined_nav_status",
+  "tests/test_ais_messages.py::test_error_raises",
+  "tests/test_ais_messages.py::test_parse_time_utc",
+  "tests/test_ais_messages.py::test_parse_time_utc_falls_back_to_now",
+  "tests/test_ais_messages.py::test_position_not_available_is_dropped",
+  "tests/test_ais_messages.py::test_position_report",
+  "tests/test_ais_messages.py::test_ship_static_data",
+  "tests/test_ais_messages.py::test_unknown_message_type_is_dropped",
+  "tests/test_ais_messages.py::test_validate_mmsi",
+  "tests/test_aisstream_interface.py::test_closed_before_confirmation_raises",
+  "tests/test_aisstream_interface.py::test_connect_sends_subscription_and_reads",
+  "tests/test_aisstream_interface.py::test_details_hides_api_key",
+  "tests/test_aisstream_interface.py::test_error_message_raises",
+  "tests/test_aisstream_interface.py::test_interface_cmd_replaces_subscription",
+  "tests/test_aisstream_interface.py::test_messages_before_confirmation_are_kept",
+  "tests/test_aisstream_interface.py::test_missing_confirmation_times_out",
+  "tests/test_aisstream_interface.py::test_reconnect_delay_backs_off_and_resets",
+  "tests/test_aisstream_interface.py::test_requires_api_key_and_bounding_box"
+]

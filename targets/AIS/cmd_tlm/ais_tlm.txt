@@ -1,0 +1,81 @@
+# Flat JSON documents produced by lib/openc3_cosmos_maritime_events/ais_messages.py
+
+TELEMETRY AIS POSITION BIG_ENDIAN "Ship position report from AIS Class A or Class B"
+  ACCESSOR JsonAccessor
+  TEMPLATE '{"msg_type":"POSITION","mmsi":0,"ship_name":"","time":0.0,"ais_class":"A","latitude":0.0,"longitude":0.0,"sog":0.0,"cog":0.0,"heading":511,"nav_status":15}'
+  APPEND_ID_ITEM MSG_TYPE 64 STRING "POSITION" "Message type"
+    KEY $.msg_type
+  APPEND_ITEM MMSI 32 UINT "Maritime Mobile Service Identity"
+    KEY $.mmsi
+  APPEND_ITEM SHIP_NAME 160 STRING "Ship name"
+    KEY $.ship_name
+  APPEND_ITEM AIS_CLASS 8 STRING "AIS transponder class, A or B"
+    KEY $.ais_class
+  APPEND_ITEM LATITUDE 64 FLOAT "Latitude"
+    KEY $.latitude
+    UNITS Degrees deg
+  APPEND_ITEM LONGITUDE 64 FLOAT "Longitude"
+    KEY $.longitude
+    UNITS Degrees deg
+  APPEND_ITEM SOG 32 FLOAT "Speed over ground"
+    KEY $.sog
+    UNITS Knots kn
+  APPEND_ITEM COG 32 FLOAT "Course over ground"
+    KEY $.cog
+    UNITS Degrees deg
+  APPEND_ITEM HEADING 16 UINT "True heading"
+    KEY $.heading
+    UNITS Degrees deg
+    STATE N/A 511
+  APPEND_ITEM NAV_STATUS 8 UINT "Navigational status, Class B ships report UNDEFINED"
+    KEY $.nav_status
+    STATE UNDER_WAY_USING_ENGINE 0
+    STATE AT_ANCHOR 1
+    STATE NOT_UNDER_COMMAND 2
+    STATE RESTRICTED_MANOEUVRABILITY 3
+    STATE CONSTRAINED_BY_DRAUGHT 4
+    STATE MOORED 5
+    STATE AGROUND 6
+    STATE ENGAGED_IN_FISHING 7
+    STATE UNDER_WAY_SAILING 8
+    STATE AIS_SART 14
+    STATE UNDEFINED 15
+  APPEND_ITEM TIMESECONDS 64 FLOAT "Time the AIS message was received by aisstream.io"
+    KEY $.time
+    UNITS Seconds s
+  ITEM PACKET_TIME 0 0 DERIVED "Python time based on TIMESECONDS"
+    READ_CONVERSION openc3/conversions/unix_time_conversion.py TIMESECONDS
+
+TELEMETRY AIS STATIC BIG_ENDIAN "Ship static and voyage data from AIS Class A"
+  ACCESSOR JsonAccessor
+  TEMPLATE '{"msg_type":"STATIC","mmsi":0,"ship_name":"","time":0.0,"call_sign":"","imo":0,"ship_type":0,"destination":"","draught":0.0,"length":0,"beam":0,"eta":""}'
+  APPEND_ID_ITEM MSG_TYPE 64 STRING "STATIC" "Message type"
+    KEY $.msg_type
+  APPEND_ITEM MMSI 32 UINT "Maritime Mobile Service Identity"
+    KEY $.mmsi
+  APPEND_ITEM SHIP_NAME 160 STRING "Ship name"
+    KEY $.ship_name
+  APPEND_ITEM CALL_SIGN 56 STRING "Radio call sign"
+    KEY $.call_sign
+  APPEND_ITEM IMO 32 UINT "IMO ship identification number"
+    KEY $.imo
+  APPEND_ITEM SHIP_TYPE 8 UINT "AIS ship and cargo type code"
+    KEY $.ship_type
+  APPEND_ITEM DESTINATION 160 STRING "Destination"
+    KEY $.destination
+  APPEND_ITEM DRAUGHT 32 FLOAT "Maximum present static draught"
+    KEY $.draught
+    UNITS Meters m
+  APPEND_ITEM LENGTH 16 UINT "Length, bow to stern"
+    KEY $.length
+    UNITS Meters m
+  APPEND_ITEM BEAM 16 UINT "Beam, port to starboard"
+    KEY $.beam
+    UNITS Meters m
+  APPEND_ITEM ETA 96 STRING "Estimated time of arrival, MM-DD HH:MM UTC"
+    KEY $.eta
+  APPEND_ITEM TIMESECONDS 64 FLOAT "Time the AIS message was received by aisstream.io"
+    KEY $.time
+    UNITS Seconds s
+  ITEM PACKET_TIME 0 0 DERIVED "Python time based on TIMESECONDS"
+    READ_CONVERSION openc3/conversions/unix_time_conversion.py TIMESECONDS

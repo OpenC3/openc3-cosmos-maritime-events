@@ -1,0 +1,136 @@
+# Converts aisstream.io messages into the flat JSON documents described by
+# targets/AIS/cmd_tlm/ais_tlm.txt. Kept free of COSMOS imports so it can be
+# unit tested without a running COSMOS.
+#
+# aisstream.io message format: https://aisstream.io/documentation
+
+import json
+from datetime import UTC, datetime
+
+
+# aisstream.io message types published as the POSITION packet, with the AIS class they come from
+POSITION_TYPES = {
+    "PositionReport": "A",
+    "StandardClassBPositionReport": "B",
+    "ExtendedClassBPositionReport": "B",
+}
+# aisstream.io message types published as the STATIC packet
+STATIC_TYPES = ("ShipStaticData",)
+MESSAGE_TYPES = list(POSITION_TYPES) + list(STATIC_TYPES)
+
+# AIS reserved values meaning "not available"
+LATITUDE_NOT_AVAILABLE = 91
+LONGITUDE_NOT_AVAILABLE = 181
+HEADING_NOT_AVAILABLE = 511
+NAV_STATUS_UNDEFINED = 15
+
+# aisstream.io subscription limit
+MAX_MMSI_FILTER = 200
+
+
+def validate_mmsi(mmsi_filter):
+    """Returns the MMSI as the nine character strings aisstream.io requires."""
+    result = [str(mmsi) for mmsi in mmsi_filter]
+    for mmsi in result:
+        if len(mmsi) != 9 or not mmsi.isdigit():
+            raise ValueError(f"MMSI must be nine digits, got '{mmsi}'")
+    if len(result) > MAX_MMSI_FILTER:
+        raise ValueError(f"aisstream.io accepts at most {MAX_MMSI_FILTER} MMSI, got {len(result)}")
+    return result
+
+
+def build_subscription(api_key, bounding_boxes, mmsi_filter=None, message_types=None):
+    """Builds the subscription message aisstream.io expects within 3 seconds of connecting.
+
+    bounding_boxes is a list of ((lat1, lon1), (lat2, lon2)) corner pairs.
+    """
+    subscription = {
+        "APIKey": api_key,
+        "BoundingBoxes": [[[float(lat), float(lon)] for lat, lon in box] for box in bounding_boxes],
+        "FilterMessageTypes": message_types or MESSAGE_TYPES,
+    }
+    if mmsi_filter:
+        subscription["FiltersShipMMSI"] = validate_mmsi(mmsi_filter)
+    return json.dumps(subscription)
+
+
+def parse_time_utc(time_utc):
+    """Parses aisstream.io time such as '2022-12-29 18:22:32.318353 +0000 UTC' to UNIX seconds."""
+    try:
+        date, time = time_utc.split(" ")[0:2]
+        if "." in time:
+            # Go formats nanoseconds, datetime only accepts microseconds
+            whole, fraction = time.split(".")
+            time = f"{whole}.{fraction[:6]}"
+        else:
+            time = f"{time}.0"
+        return datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC).timestamp()
+    except (AttributeError, ValueError):
+        return datetime.now(UTC).timestamp()
+
+
+def clean_text(value):
+    """AIS pads text fields with '@' and spaces."""
+    if not isinstance(value, str):
+        return ""
+    return value.replace("@", " ").strip()
+
+
+def normalize(message):
+    """Returns the flat dict for an aisstream.io message, or None if it should be dropped."""
+    if "error" in message:
+        raise RuntimeError(f"aisstream.io error: {message['error']}")
+
+    message_type = message.get("MessageType")
+    body = message.get("Message", {}).get(message_type)
+    if body is None:
+        return None
+    meta = message.get("MetaData", {})
+    mmsi = body.get("UserID", meta.get("MMSI"))
+    if mmsi is None:
+        return None
+    common = {
+        "mmsi": int(mmsi),
+        "ship_name": clean_text(body.get("Name") or meta.get("ShipName")),
+        # time_utc isn't in the documentation, parse_time_utc uses the current time when it's missing
+        "time": parse_time_utc(meta.get("time_utc")),
+    }
+
+    if message_type in POSITION_TYPES:
+        # The documentation shows MetaData with Latitude / Longitude while the
+        # stream has sent latitude / longitude, so fall back to either casing
+        latitude = body.get("Latitude", meta.get("Latitude", meta.get("latitude")))
+        longitude = body.get("Longitude", meta.get("Longitude", meta.get("longitude")))
+        if latitude is None or longitude is None:
+            return None
+        if abs(latitude) >= LATITUDE_NOT_AVAILABLE or abs(longitude) >= LONGITUDE_NOT_AVAILABLE:
+            return None
+        return {
+            "msg_type": "POSITION",
+            **common,
+            "ais_class": POSITION_TYPES[message_type],
+            "latitude": latitude,
+            "longitude": longitude,
+            "sog": body.get("Sog", 0.0),
+            "cog": body.get("Cog", 0.0),
+            "heading": body.get("TrueHeading", HEADING_NOT_AVAILABLE),
+            "nav_status": body.get("NavigationalStatus", NAV_STATUS_UNDEFINED),
+        }
+
+    if message_type in STATIC_TYPES:
+        dimension = body.get("Dimension") or {}
+        eta = body.get("Eta") or {}
+        return {
+            "msg_type": "STATIC",
+            **common,
+            "call_sign": clean_text(body.get("CallSign")),
+            "imo": body.get("ImoNumber", 0),
+            "ship_type": body.get("Type", 0),
+            "destination": clean_text(body.get("Destination")),
+            "draught": body.get("MaximumStaticDraught", 0.0),
+            "length": dimension.get("A", 0) + dimension.get("B", 0),
+            "beam": dimension.get("C", 0) + dimension.get("D", 0),
+            "eta": f"{eta.get('Month', 0):02d}-{eta.get('Day', 0):02d} {eta.get('Hour', 24):02d}:{eta.get('Minute', 60):02d}",
+        }
+
+    return None
