@@ -50,7 +50,7 @@ test:
 
 # Run python tests with coverage
 test-cov:
-    uv run --group dev coverage run --source=lib -m pytest tests/ -v
+    uv run --group dev coverage run -m pytest tests/ -v
     uv run --group dev coverage report -m
 
 # Run python tests in watch mode
@@ -116,7 +116,7 @@ typecheck:
 
 # Generate python test coverage report in HTML
 coverage-html:
-    uv run --group dev coverage run --source=lib -m pytest tests/
+    uv run --group dev coverage run -m pytest tests/
     uv run --group dev coverage html
     @echo "Coverage report generated in htmlcov/index.html"
 

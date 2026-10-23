@@ -15,6 +15,7 @@ dependencies = []
 # plugin, holding you on stale tooling. Commit the uv.lock for reproducible
 # versions, and add a pin here only if you need a specific one.
 dev = [
+    "coverage",
     "openc3",
     "pytest",
     "ruff",
@@ -78,6 +79,13 @@ extra-paths = ["lib"]
 # Same reason as ty's extra-paths: lib/ is on sys.path at runtime, not installed,
 # so tests need it on the path to import the plugin's own modules.
 pythonpath = ["lib"]
+
+[tool.coverage.run]
+source = ["lib"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
 
 [tool.ty.rules]
 # These are artifacts of how COSMOS ships its Python API, not mistakes in your
