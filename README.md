@@ -23,7 +23,7 @@ than OrbitView can draw.
 
 | Packet | Source messages | Items |
 |---|---|---|
-| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `NAV_STATUS` |
+| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS` |
 | `AIS STATIC` | `ShipStaticData` (Class A) | `MMSI`, `SHIP_NAME`, `CALL_SIGN`, `IMO`, `SHIP_TYPE`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
 
 Packet time is the time aisstream.io received the message. Positions reporting "not available"
@@ -32,8 +32,11 @@ Packet time is the time aisstream.io received the message. Positions reporting "
 ## Displaying ships in OrbitView
 
 Add a Dynamic Visual with target `AIS`, packet `POSITION`, X item `LONGITUDE`, Y item `LATITUDE`, no Z item,
-**Degrees**, ID item `MMSI` and label item `SHIP_NAME`. Each ship becomes its own point, with a trail and its name
-shown once you zoom in. Ships keep their last reported position between reports.
+**Degrees**, ID item `MMSI`, label item `SHIP_NAME` and rotation item `BEARING`. Each ship
+gets a trail and its name shown once you zoom in. Ships keep their last reported position between reports.
+
+Moving ships are arrows pointing along `BEARING`, their true heading or, when they don't report one, their course
+over ground. Ships under 0.5 knots or with no direction are dots.
 
 ## Changing the subscription while running
 

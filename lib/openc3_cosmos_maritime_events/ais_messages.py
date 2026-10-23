@@ -22,7 +22,14 @@ MESSAGE_TYPES = list(POSITION_TYPES) + list(STATIC_TYPES)
 LATITUDE_NOT_AVAILABLE = 91
 LONGITUDE_NOT_AVAILABLE = 181
 HEADING_NOT_AVAILABLE = 511
+COG_NOT_AVAILABLE = 360
+SOG_NOT_AVAILABLE = 102.3
 NAV_STATUS_UNDEFINED = 15
+
+# Below this speed in knots a ship is treated as stopped, its course over ground is noise
+MIN_UNDERWAY_SOG = 0.5
+# BEARING uses the same value as HEADING for not available
+BEARING_NOT_AVAILABLE = HEADING_NOT_AVAILABLE
 
 # aisstream.io subscription limit
 MAX_MMSI_FILTER = 200
@@ -69,6 +76,22 @@ def parse_time_utc(time_utc):
         return datetime.now(UTC).timestamp()
 
 
+def bearing(heading, cog, sog):
+    """Returns the direction a moving ship points, or BEARING_NOT_AVAILABLE when stopped or unknown.
+
+    True heading is preferred since it is where the bow points, course over ground is
+    used when a ship doesn't report heading.
+    """
+    if sog < MIN_UNDERWAY_SOG:
+        return BEARING_NOT_AVAILABLE
+    if 0 <= heading < 360:
+        return int(heading)
+    # Course over ground means nothing without a speed
+    if sog < SOG_NOT_AVAILABLE and 0 <= cog < COG_NOT_AVAILABLE:
+        return round(cog) % 360
+    return BEARING_NOT_AVAILABLE
+
+
 def clean_text(value):
     """AIS pads text fields with '@' and spaces."""
     if not isinstance(value, str):
@@ -105,15 +128,19 @@ def normalize(message):
             return None
         if abs(latitude) >= LATITUDE_NOT_AVAILABLE or abs(longitude) >= LONGITUDE_NOT_AVAILABLE:
             return None
+        sog = body.get("Sog", 0.0)
+        cog = body.get("Cog", 0.0)
+        heading = body.get("TrueHeading", HEADING_NOT_AVAILABLE)
         return {
             "msg_type": "POSITION",
             **common,
             "ais_class": POSITION_TYPES[message_type],
             "latitude": latitude,
             "longitude": longitude,
-            "sog": body.get("Sog", 0.0),
-            "cog": body.get("Cog", 0.0),
-            "heading": body.get("TrueHeading", HEADING_NOT_AVAILABLE),
+            "sog": sog,
+            "cog": cog,
+            "heading": heading,
+            "bearing": bearing(heading, cog, sog),
             "nav_status": body.get("NavigationalStatus", NAV_STATUS_UNDEFINED),
         }
 

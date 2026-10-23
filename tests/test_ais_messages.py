@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from openc3_cosmos_maritime_events.ais_messages import build_subscription, normalize, parse_time_utc
+from openc3_cosmos_maritime_events.ais_messages import bearing, build_subscription, normalize, parse_time_utc
 
 
 POSITION_REPORT = {
@@ -53,6 +53,8 @@ def test_position_report():
         "sog": 0,
         "cog": 308,
         "heading": 235,
+        # Below MIN_UNDERWAY_SOG
+        "bearing": 511,
         "nav_status": 5,
     }
 
@@ -76,6 +78,8 @@ def test_class_b_position_report_has_undefined_nav_status():
     assert result["ais_class"] == "B"
     assert result["ship_name"] == "SEA"
     assert result["heading"] == 511
+    # No heading so bearing comes from course over ground
+    assert result["bearing"] == 90
     assert result["nav_status"] == 15
 
 
@@ -182,3 +186,20 @@ def test_validate_mmsi():
         validate_mmsi(["36700000A"])
     with pytest.raises(ValueError, match="at most 200"):
         validate_mmsi([str(100000000 + i) for i in range(201)])
+
+
+@pytest.mark.parametrize(
+    "heading, cog, sog, expected",
+    [
+        # Stopped ships have no bearing even with a heading
+        (90, 90.0, 0.4, 511),
+        (90, 180.0, 10.0, 90),
+        (511, 359.6, 10.0, 0),
+        (511, 360.0, 10.0, 511),
+        # Speed not available, course over ground can't be trusted but heading can
+        (45, 180.0, 102.3, 45),
+        (511, 180.0, 102.3, 511),
+    ],
+)
+def test_bearing(heading, cog, sog, expected):
+    assert bearing(heading, cog, sog) == expected

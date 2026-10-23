@@ -1,4 +1,10 @@
 [
+  "tests/test_ais_messages.py::test_bearing[45-180.0-102.3-45]",
+  "tests/test_ais_messages.py::test_bearing[511-180.0-102.3-511]",
+  "tests/test_ais_messages.py::test_bearing[511-359.6-10.0-0]",
+  "tests/test_ais_messages.py::test_bearing[511-360.0-10.0-511]",
+  "tests/test_ais_messages.py::test_bearing[90-180.0-10.0-90]",
+  "tests/test_ais_messages.py::test_bearing[90-90.0-0.4-511]",
   "tests/test_ais_messages.py::test_build_subscription",
   "tests/test_ais_messages.py::test_class_b_position_report_has_undefined_nav_status",
   "tests/test_ais_messages.py::test_error_raises",
