@@ -1,6 +1,6 @@
 [project]
 name = "openc3-cosmos-maritime-events"
-version = "0.1.0b1"
+version = "0.1.0"
 description = "OpenC3 openc3-cosmos-maritime-events plugin Python dependencies"
 readme = "README.md"
 requires-python = ">=3.11"

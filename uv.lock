@@ -866,7 +866,7 @@ wheels = [
 
 [[package]]
 name = "openc3-cosmos-maritime-events"
-version = "0.1.0b1"
+version = "0.1.0"
 source = { virtual = "." }
 default-groups = []
 dependencies = [
