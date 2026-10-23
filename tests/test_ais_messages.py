@@ -88,6 +88,26 @@ def test_position_not_available_is_dropped():
     assert normalize(message) is None
 
 
+def test_position_missing_is_dropped():
+    message = json.loads(json.dumps(POSITION_REPORT))
+    del message["Message"]["PositionReport"]["Latitude"]
+    del message["MetaData"]["latitude"]
+    assert normalize(message) is None
+
+
+def test_missing_mmsi_is_dropped():
+    message = json.loads(json.dumps(POSITION_REPORT))
+    del message["Message"]["PositionReport"]["UserID"]
+    del message["MetaData"]["MMSI"]
+    assert normalize(message) is None
+
+
+def test_missing_ship_name_is_blank():
+    message = json.loads(json.dumps(POSITION_REPORT))
+    del message["MetaData"]["ShipName"]
+    assert normalize(message)["ship_name"] == ""
+
+
 def test_ship_static_data():
     message = {
         "MessageType": "ShipStaticData",
@@ -124,6 +144,12 @@ def test_ship_static_data():
 
 def test_unknown_message_type_is_dropped():
     assert normalize({"MessageType": "SafetyBroadcastMessage", "Message": {"SafetyBroadcastMessage": {}}}) is None
+    assert (
+        normalize(
+            {"MessageType": "SafetyBroadcastMessage", "Message": {"SafetyBroadcastMessage": {"UserID": 367000001}}}
+        )
+        is None
+    )
     assert normalize({"MessageType": "PositionReport", "Message": {}}) is None
 
 

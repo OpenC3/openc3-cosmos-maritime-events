@@ -151,3 +151,91 @@ def test_details_hides_api_key(interface):
     details = interface.details()
     assert details["api_key"] == "Set"
     assert "API_KEY" not in details["options"]
+
+
+def test_connected_and_disconnect(monkeypatch, interface):
+    assert interface.connection_string() == "wss://stream.aisstream.io/v0/stream"
+    assert not interface.connected()
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    assert interface.connected()
+    interface.disconnect()
+    assert websocket.closed
+    assert not interface.connected()
+    # Disconnecting again is harmless
+    interface.disconnect()
+
+
+def test_subscription_updates_are_throttled(monkeypatch, interface):
+    sleeps = []
+    monkeypatch.setattr(aisstream_interface.time, "sleep", sleeps.append)
+    interface.MIN_SUBSCRIPTION_INTERVAL = 60.0
+    use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    assert sleeps == []
+    interface.interface_cmd("BOUNDING_BOX", 1, 2, 3, 4)
+    assert len(sleeps) == 1
+    assert 0 < sleeps[0] <= 60.0
+
+
+def test_confirmation_deadline_already_passed(monkeypatch, interface):
+    interface.CONFIRMATION_TIMEOUT = 0
+    use_frames(monkeypatch, [CONFIRMATION])
+    with pytest.raises(RuntimeError, match="timeout waiting for aisstream.io SubscriptionConfirmation"):
+        interface.connect()
+
+
+def test_confirmation_skips_invalid_and_dropped_messages(monkeypatch, interface):
+    unknown = json.dumps({"MessageType": "SafetyBroadcastMessage", "Message": {"SafetyBroadcastMessage": {}}})
+    disabled = json.dumps({"MessageType": "SubscriptionConfirmation", "Message": {"CompressionEnabled": False}})
+    use_frames(monkeypatch, ["not json", unknown, disabled])
+    interface.connect()
+    assert interface.compression_enabled is False
+    assert interface.pending == []
+
+
+def test_read_skips_messages_without_data(monkeypatch, interface):
+    unknown = json.dumps({"MessageType": "SafetyBroadcastMessage", "Message": {"SafetyBroadcastMessage": {}}})
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    # Text frames are accepted as well as binary ones
+    websocket.frames = [CONFIRMATION, "not json", unknown, POSITION, POSITION]
+    data, _ = interface.read_interface()
+    assert json.loads(data)["mmsi"] == 367000001
+    assert interface.reconnect_attempts == 0
+    delay = interface.reconnect_delay
+    data, _ = interface.read_interface()
+    assert json.loads(data)["mmsi"] == 367000001
+    assert interface.reconnect_delay == delay
+
+
+def test_read_without_connection(interface):
+    assert interface.read_interface() == (None, None)
+
+
+def test_write_not_supported(interface):
+    with pytest.raises(RuntimeError, match="does not support commands"):
+        interface.write_interface(b"")
+
+
+def test_set_option_mmsi_and_max_reconnect_delay(interface):
+    interface.set_option("MMSI", ["367000001"])
+    interface.set_option("MMSI", ["538000001", "259000420"])
+    assert interface.mmsi_filter == ["367000001", "538000001", "259000420"]
+    interface.set_option("MAX_RECONNECT_DELAY", ["60"])
+    assert interface.max_reconnect_delay == 60.0
+    # Options this interface doesn't use are left to Interface
+    interface.set_option("OTHER", ["VALUE"])
+    assert interface.options["OTHER"] == ["VALUE"]
+
+
+def test_interface_cmd_while_disconnected(interface):
+    interface.interface_cmd("BOUNDING_BOX", 1, 2, 3, 4)
+    assert interface.bounding_boxes == [((1.0, 2.0), (3.0, 4.0))]
+    # Unknown commands are ignored
+    interface.interface_cmd("UNKNOWN", 1)
+    assert interface.bounding_boxes == [((1.0, 2.0), (3.0, 4.0))]
+
+
+def test_details_without_api_key():
+    assert AisstreamInterface().details()["api_key"] == "Not Set"
