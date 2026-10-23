@@ -7,23 +7,57 @@ Pair it with the OrbitView tool to track ships on the 3D globe.
 
 1. Sign in at [aisstream.io](https://aisstream.io) with GitHub and create an API key on the Account page.
 1. In Admin Console -> Secrets, create a secret named `AISSTREAM_API_KEY` with the key.
-1. Install the plugin. Set the bounding box variables to the area to receive. The default covers the
-   ports of Los Angeles and Long Beach.
+1. Install the plugin. Choose the areas of responsibility (AORs) to receive ships in, see [AORs](#aors).
 
 | Variable | Default | Description |
 |---|---|---|
 | `ais_target_name` | `AIS` | Target name |
-| `latitude_min`, `longitude_min` | `33.4`, `-118.6` | One corner of the area to receive |
+| `latitude_min`, `longitude_min` | `33.4`, `-118.6` | One corner of the `DEFAULT` AOR, which covers the ports of Los Angeles and Long Beach |
 | `latitude_max`, `longitude_max` | `34.0`, `-117.9` | The opposite corner |
+| `active_aors` | `DEFAULT` | AORs to receive, separated by spaces, e.g. `CENTCOM SOUTHCOM` |
 
-Keep the bounding box small. The whole world is hundreds of messages a second, which is a lot to store and more
+Keep the active AORs small. The whole world is hundreds of messages a second, which is a lot to store and more
 than OrbitView can draw.
+
+## AORs
+
+Ships are received in the active AORs. Each is a name and one or more parts, each part a `BOX` of two
+`lat lon` corners or a `POLYGON` of three or more `lat lon` points. aisstream.io only filters by box, so a polygon
+is subscribed as the box around it and the interface drops positions outside the polygon itself. A part can't cross
+longitude 180, split it in two.
+
+These are built in:
+
+| AOR | Area |
+|---|---|
+| `CENTCOM`, `AFRICOM`, `EUCOM`, `INDOPACOM`, `NORTHCOM`, `SOUTHCOM` | US geographic combatant commands |
+| `WORLD` | Everywhere |
+
+The combatant command AORs are **approximate**. They aren't the Unified Command Plan boundaries, which aren't
+published as coordinates, but rough lines drawn from the public map that follow land borders and split the oceans.
+Together they cover the world with no gaps or overlaps. See `lib/openc3_cosmos_maritime_events/aors.py`.
+
+Define your own in `plugin.txt`, or while running (see below):
+
+```
+OPTION AOR HORMUZ BOX 24.5 54.5 27.5 58.0
+OPTION AOR RED_SEA POLYGON 29.9 32.6 27.9 34.5 12.6 43.4 15.0 39.5
+OPTION ACTIVE_AOR HORMUZ RED_SEA CENTCOM
+```
+
+`ACTIVE_AOR` defaults to every `AOR` option. Each position's `AOR` item is the first active AOR it's in, in
+`ACTIVE_AOR` order, so list smaller AORs before ones that contain them. `WORLD` is skipped, and a position in no
+other active AOR gets the combatant command it's in, so with `WORLD` active every ship is tagged `CENTCOM`, `EUCOM`
+and so on.
+
+The geometry uses [shapely](https://shapely.readthedocs.io), which COSMOS installs with the plugin. Each lookup tests
+every AOR in one call, about a microsecond per position.
 
 ## Telemetry
 
 | Packet | Source messages | Items |
 |---|---|---|
-| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS`, `SHIP_TYPE`, `SHIP_CATEGORY` |
+| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS`, `SHIP_TYPE`, `SHIP_CATEGORY`, `AOR`, `CALL_SIGN`, `IMO`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
 | `AIS STATIC` | `ShipStaticData` (Class A) | `MMSI`, `SHIP_NAME`, `CALL_SIGN`, `IMO`, `SHIP_TYPE`, `SHIP_CATEGORY`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
 
 Packet time is the time aisstream.io received the message. Positions reporting "not available"
@@ -52,21 +86,30 @@ Choosing `SHIP_CATEGORY` as the color item fills in these colors, which can be c
 | `OTHER` | Everything else | Light gray |
 | `UNKNOWN` | No STATIC message received yet | Gray |
 
-Ship type only comes in the `STATIC` packet, which ships send every few minutes. The interface remembers each
-ship's type, in Redis so it survives a restart, and adds it to `POSITION` as `SHIP_TYPE` and `SHIP_CATEGORY`.
+To color ships by area instead, choose `AOR` as the color item. The combatant command AORs get colors filled in,
+add your own AORs' colors under Options.
+
+Ship type and voyage data only come in the `STATIC` packet, which ships send every few minutes. The interface
+remembers each ship's latest, in Redis so it survives a restart, and adds it to `POSITION`: `SHIP_TYPE`,
+`SHIP_CATEGORY`, `CALL_SIGN`, `IMO`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM` and `ETA`. Until a ship's first
+`STATIC` arrives these are blank or 0.
 
 ## Changing the subscription while running
 
 aisstream.io replaces the whole subscription each time one is sent. From a script:
 
 ```python
-interface_cmd("AIS_INT", "BOUNDING_BOX", 33.4, -118.6, 34.0, -117.9)  # Replaces every box, 4 values per box
+interface_cmd("AIS_INT", "AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)  # Define or replace an AOR
+interface_cmd("AIS_INT", "DELETE_AOR", "HORMUZ")
+interface_cmd("AIS_INT", "ACTIVE_AOR", "HORMUZ", "CENTCOM")  # Only receive these
+interface_cmd("AIS_INT", "ACTIVE_AOR")  # Receive every defined AOR
 interface_cmd("AIS_INT", "MMSI", "367000001", "538000001")  # Only these ships, 200 max
 interface_cmd("AIS_INT", "MMSI")  # Clear the MMSI filter
 ```
 
 The interface sends at most one subscription a second, since aisstream.io closes connections that update faster.
-Changes last until the plugin is reinstalled.
+AORs defined this way and the active AORs are kept in Redis, so they last through restarts and reinstalls. Reinstalling
+with a different `active_aors` replaces the active AORs set this way. The MMSI filter lasts until the plugin restarts.
 
 ## Connection behavior
 
