@@ -39,8 +39,38 @@ class FakeWebSocket:
         self.closed = True
 
 
+STATIC = json.dumps(
+    {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": 367000001, "ShipName": "TEST", "time_utc": "2024-01-01 00:00:00 +0000 UTC"},
+        "Message": {"ShipStaticData": {"UserID": 367000001, "Type": 70}},
+    }
+)
+
+
+class FakeStore:
+    def __init__(self):
+        self.hashes = {}
+
+    # Redis returns bytes
+    def hgetall(self, key):
+        return {k.encode(): v.encode() for k, v in self.hashes.get(key, {}).items()}
+
+    def hset(self, key, field, value):
+        self.hashes.setdefault(key, {})[field] = value
+
+
 @pytest.fixture
-def interface(monkeypatch):
+def store(monkeypatch):
+    store = FakeStore()
+    monkeypatch.setattr(aisstream_interface, "Store", store)
+    monkeypatch.delenv("OPENC3_MICROSERVICE_NAME", raising=False)
+    monkeypatch.delenv("OPENC3_SCOPE", raising=False)
+    return store
+
+
+@pytest.fixture
+def interface(monkeypatch, store):
     interface = AisstreamInterface()
     interface.set_option("API_KEY", ["KEY"])
     interface.set_option("BOUNDING_BOX", ["33.4", "-118.6", "34.0", "-117.9"])
@@ -239,3 +269,47 @@ def test_interface_cmd_while_disconnected(interface):
 
 def test_details_without_api_key():
     assert AisstreamInterface().details()["api_key"] == "Not Set"
+
+
+def test_position_gets_ship_type_from_static(monkeypatch, interface, store):
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    websocket.frames = [POSITION, STATIC, POSITION]
+    data, _ = interface.read_interface()
+    assert json.loads(data)["ship_category"] == "UNKNOWN"
+    data, _ = interface.read_interface()
+    assert json.loads(data)["ship_category"] == "CARGO"
+    data, _ = interface.read_interface()
+    position = json.loads(data)
+    assert position["ship_type"] == 70
+    assert position["ship_category"] == "CARGO"
+    assert store.hashes == {"DEFAULT__AisstreamInterface__ship_types": {"367000001": "70"}}
+
+
+def test_ship_types_survive_restart(monkeypatch, interface, store):
+    monkeypatch.setenv("OPENC3_MICROSERVICE_NAME", "OTHER__INTERFACE__AIS_INT")
+    interface.name = "AIS_INT"
+    store.hset("OTHER__AIS_INT__ship_types", "367000001", "80")
+    use_frames(monkeypatch, [CONFIRMATION, POSITION])
+    interface.connect()
+    data, _ = interface.read_interface()
+    assert json.loads(data)["ship_category"] == "TANKER"
+
+
+def test_ship_types_key_falls_back_to_scope(monkeypatch, interface):
+    monkeypatch.setenv("OPENC3_SCOPE", "OTHER")
+    assert interface._ship_types_key() == "OTHER__AisstreamInterface__ship_types"
+
+
+def test_static_without_ship_type_keeps_known_type(monkeypatch, interface, store):
+    unknown_type = STATIC.replace('"Type": 70', '"Type": 0')
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    websocket.frames = [STATIC, STATIC, unknown_type, POSITION]
+    for _ in range(3):
+        interface.read_interface()
+    store.hashes.clear()
+    data, _ = interface.read_interface()
+    assert json.loads(data)["ship_type"] == 70
+    # Repeated and unknown types aren't written again
+    assert store.hashes == {}

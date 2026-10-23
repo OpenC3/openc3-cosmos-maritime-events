@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from openc3_cosmos_maritime_events.ais_messages import bearing, build_subscription, normalize, parse_time_utc
+from openc3_cosmos_maritime_events.ais_messages import (
+    bearing,
+    build_subscription,
+    normalize,
+    parse_time_utc,
+    ship_category,
+)
 
 
 POSITION_REPORT = {
@@ -56,6 +62,8 @@ def test_position_report():
         # Below MIN_UNDERWAY_SOG
         "bearing": 511,
         "nav_status": 5,
+        "ship_type": 0,
+        "ship_category": "UNKNOWN",
     }
 
 
@@ -138,6 +146,7 @@ def test_ship_static_data():
         "call_sign": "H3RC",
         "imo": 9811000,
         "ship_type": 70,
+        "ship_category": "CARGO",
         "destination": "USLGB",
         "draught": 14.5,
         "length": 400,
@@ -186,6 +195,28 @@ def test_validate_mmsi():
         validate_mmsi(["36700000A"])
     with pytest.raises(ValueError, match="at most 200"):
         validate_mmsi([str(100000000 + i) for i in range(201)])
+
+
+@pytest.mark.parametrize(
+    "ship_type, category",
+    [
+        (0, "UNKNOWN"),
+        (20, "OTHER"),
+        (30, "FISHING"),
+        (31, "SPECIAL"),
+        (35, "SPECIAL"),
+        (36, "PLEASURE"),
+        (37, "PLEASURE"),
+        (40, "HIGH_SPEED"),
+        (52, "SPECIAL"),
+        (60, "PASSENGER"),
+        (79, "CARGO"),
+        (80, "TANKER"),
+        (99, "OTHER"),
+    ],
+)
+def test_ship_category(ship_type, category):
+    assert ship_category(ship_type) == category
 
 
 @pytest.mark.parametrize(

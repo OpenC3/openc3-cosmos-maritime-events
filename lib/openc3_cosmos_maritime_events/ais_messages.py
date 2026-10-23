@@ -31,6 +31,18 @@ MIN_UNDERWAY_SOG = 0.5
 # BEARING uses the same value as HEADING for not available
 BEARING_NOT_AVAILABLE = HEADING_NOT_AVAILABLE
 
+# AIS ship and cargo type codes grouped the way AIS viewers usually color them
+SHIP_CATEGORY_RANGES = (
+    (30, 30, "FISHING"),
+    (31, 35, "SPECIAL"),  # Towing, dredging, diving, military
+    (36, 37, "PLEASURE"),  # Sailing, pleasure craft
+    (40, 49, "HIGH_SPEED"),
+    (50, 59, "SPECIAL"),  # Pilot, search and rescue, tug, port tender, law enforcement, medical
+    (60, 69, "PASSENGER"),
+    (70, 79, "CARGO"),
+    (80, 89, "TANKER"),
+)
+
 # aisstream.io subscription limit
 MAX_MMSI_FILTER = 200
 
@@ -74,6 +86,16 @@ def parse_time_utc(time_utc):
         return datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC).timestamp()
     except (AttributeError, ValueError):
         return datetime.now(UTC).timestamp()
+
+
+def ship_category(ship_type):
+    """Returns the category of an AIS ship type code, UNKNOWN for 0 (not available)."""
+    if not ship_type:
+        return "UNKNOWN"
+    for low, high, category in SHIP_CATEGORY_RANGES:
+        if low <= ship_type <= high:
+            return category
+    return "OTHER"
 
 
 def bearing(heading, cog, sog):
@@ -142,6 +164,9 @@ def normalize(message):
             "heading": heading,
             "bearing": bearing(heading, cog, sog),
             "nav_status": body.get("NavigationalStatus", NAV_STATUS_UNDEFINED),
+            # Only static data has the ship type, AisstreamInterface fills these in from earlier STATIC messages
+            "ship_type": 0,
+            "ship_category": ship_category(0),
         }
 
     if message_type in STATIC_TYPES:
@@ -153,6 +178,7 @@ def normalize(message):
             "call_sign": clean_text(body.get("CallSign")),
             "imo": body.get("ImoNumber", 0),
             "ship_type": body.get("Type", 0),
+            "ship_category": ship_category(body.get("Type", 0)),
             "destination": clean_text(body.get("Destination")),
             "draught": body.get("MaximumStaticDraught", 0.0),
             "length": dimension.get("A", 0) + dimension.get("B", 0),

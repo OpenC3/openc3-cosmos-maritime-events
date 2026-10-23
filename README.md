@@ -23,8 +23,8 @@ than OrbitView can draw.
 
 | Packet | Source messages | Items |
 |---|---|---|
-| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS` |
-| `AIS STATIC` | `ShipStaticData` (Class A) | `MMSI`, `SHIP_NAME`, `CALL_SIGN`, `IMO`, `SHIP_TYPE`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
+| `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS`, `SHIP_TYPE`, `SHIP_CATEGORY` |
+| `AIS STATIC` | `ShipStaticData` (Class A) | `MMSI`, `SHIP_NAME`, `CALL_SIGN`, `IMO`, `SHIP_TYPE`, `SHIP_CATEGORY`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
 
 Packet time is the time aisstream.io received the message. Positions reporting "not available"
 (latitude 91 or longitude 181) are dropped.
@@ -32,11 +32,28 @@ Packet time is the time aisstream.io received the message. Positions reporting "
 ## Displaying ships in OrbitView
 
 Add a Dynamic Visual with target `AIS`, packet `POSITION`, X item `LONGITUDE`, Y item `LATITUDE`, no Z item,
-**Degrees**, ID item `MMSI`, label item `SHIP_NAME` and rotation item `BEARING`. Each ship
-gets a trail and its name shown once you zoom in. Ships keep their last reported position between reports.
+**Degrees**, ID item `MMSI`, label item `SHIP_NAME`, rotation item `BEARING` and color item `SHIP_CATEGORY`. Each
+ship gets a trail and its name shown once you zoom in. Ships keep their last reported position between reports.
 
 Moving ships are arrows pointing along `BEARING`, their true heading or, when they don't report one, their course
 over ground. Ships under 0.5 knots or with no direction are dots.
+
+Choosing `SHIP_CATEGORY` as the color item fills in these colors, which can be changed under Options:
+
+| Category | AIS ship types | Color |
+|---|---|---|
+| `CARGO` | 70-79 | Green |
+| `TANKER` | 80-89 | Red |
+| `PASSENGER` | 60-69 | Blue |
+| `HIGH_SPEED` | 40-49 | Yellow |
+| `FISHING` | 30 | Orange |
+| `SPECIAL` | 31-35, 50-59: tugs, pilots, search and rescue, law enforcement, military | Cyan |
+| `PLEASURE` | 36-37: sailing and pleasure craft | Magenta |
+| `OTHER` | Everything else | Light gray |
+| `UNKNOWN` | No STATIC message received yet | Gray |
+
+Ship type only comes in the `STATIC` packet, which ships send every few minutes. The interface remembers each
+ship's type, in Redis so it survives a restart, and adds it to `POSITION` as `SHIP_TYPE` and `SHIP_CATEGORY`.
 
 ## Changing the subscription while running
 

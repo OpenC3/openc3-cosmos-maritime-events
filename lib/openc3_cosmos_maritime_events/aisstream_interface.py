@@ -10,6 +10,7 @@
 # the same key.
 
 import json
+import os
 import random
 import threading
 import time
@@ -19,7 +20,8 @@ from websockets.sync.client import connect
 
 from openc3.interfaces.interface import Interface
 from openc3.utilities.logger import Logger
-from openc3_cosmos_maritime_events.ais_messages import build_subscription, normalize, validate_mmsi
+from openc3.utilities.store import Store
+from openc3_cosmos_maritime_events.ais_messages import build_subscription, normalize, ship_category, validate_mmsi
 
 
 class AisstreamInterface(Interface):
@@ -45,6 +47,10 @@ class AisstreamInterface(Interface):
         self.last_subscription_time = 0.0
         self.base_reconnect_delay = None
         self.reconnect_attempts = 0
+        # MMSI to AIS ship type from STATIC messages, so POSITION packets can carry the ship type.
+        # Kept in Redis as well since a ship only sends static data every 6 minutes.
+        self.ship_types = {}
+        self.ship_types_loaded = False
 
     def connection_string(self):
         return self.url
@@ -65,11 +71,34 @@ class AisstreamInterface(Interface):
         self.reconnect_delay = self._backoff_delay(self.reconnect_attempts)
 
         self.pending = []
+        if not self.ship_types_loaded:
+            for mmsi, ship_type in Store.hgetall(self._ship_types_key()).items():
+                self.ship_types[int(mmsi)] = int(ship_type)
+            self.ship_types_loaded = True
         # permessage-deflate avoids the bandwidth limits aisstream.io applies to uncompressed connections
         self.websocket = connect(self.url, open_timeout=self.CONFIRMATION_TIMEOUT, compression="deflate")
         self._send_subscription(self.websocket)
         self._wait_for_confirmation(self.websocket)
         super().connect()
+
+    def _ship_types_key(self):
+        # The interface microservice is named SCOPE__INTERFACE__NAME
+        microservice_name = os.environ.get("OPENC3_MICROSERVICE_NAME")
+        scope = microservice_name.split("__")[0] if microservice_name else os.environ.get("OPENC3_SCOPE", "DEFAULT")
+        return f"{scope}__{self.name}__ship_types"
+
+    def _add_ship_type(self, normalized):
+        mmsi = normalized["mmsi"]
+        if normalized["msg_type"] == "STATIC":
+            ship_type = normalized["ship_type"]
+            # 0 is not available, keep the type the ship reported before
+            if ship_type and self.ship_types.get(mmsi) != ship_type:
+                self.ship_types[mmsi] = ship_type
+                Store.hset(self._ship_types_key(), str(mmsi), str(ship_type))
+        else:
+            ship_type = self.ship_types.get(mmsi, 0)
+            normalized["ship_type"] = ship_type
+            normalized["ship_category"] = ship_category(ship_type)
 
     def _backoff_delay(self, attempts):
         delay = min(self.max_reconnect_delay, self.base_reconnect_delay * (2 ** (attempts - 1)))
@@ -155,6 +184,7 @@ class AisstreamInterface(Interface):
             if self.reconnect_attempts:
                 self.reconnect_attempts = 0
                 self.reconnect_delay = self._backoff_delay(1)
+            self._add_ship_type(normalized)
             data = json.dumps(normalized).encode()
             self.read_interface_base(data, None)
             return (data, None)
