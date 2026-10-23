@@ -23,9 +23,8 @@ TELEMETRY AIS POSITION BIG_ENDIAN "Ship position report from AIS Class A or Clas
   APPEND_ITEM COG 32 FLOAT "Course over ground"
     KEY $.cog
     UNITS Degrees deg
-  APPEND_ITEM HEADING 16 UINT "True heading"
+  APPEND_ITEM HEADING 16 UINT "True heading in degrees"
     KEY $.heading
-    UNITS Degrees deg
     STATE N/A 511
   APPEND_ITEM NAV_STATUS 8 UINT "Navigational status, Class B ships report UNDEFINED"
     KEY $.nav_status
