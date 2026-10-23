@@ -216,13 +216,16 @@ def test_connected_and_disconnect(monkeypatch, interface):
 def test_subscription_updates_are_throttled(monkeypatch, interface):
     sleeps = []
     monkeypatch.setattr(aisstream_interface.time, "sleep", sleeps.append)
+    # Monotonic time near 0, as on a host that just booted, must not delay the first subscription
+    clock = [5.0]
+    monkeypatch.setattr(aisstream_interface.time, "monotonic", lambda: clock[0])
     interface.MIN_SUBSCRIPTION_INTERVAL = 60.0
     use_frames(monkeypatch, [CONFIRMATION])
     interface.connect()
     assert sleeps == []
+    clock[0] = 5.5
     interface.interface_cmd("AOR", "DEFAULT", "BOX", 1, 2, 3, 4)
-    assert len(sleeps) == 1
-    assert 0 < sleeps[0] <= 60.0
+    assert sleeps == [59.5]
 
 
 def test_confirmation_deadline_already_passed(monkeypatch, interface):

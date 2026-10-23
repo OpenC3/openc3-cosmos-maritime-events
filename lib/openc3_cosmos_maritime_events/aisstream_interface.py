@@ -72,7 +72,9 @@ class AisstreamInterface(Interface):
         self.compression_enabled = None
         self.pending = []
         self.subscription_mutex = threading.Lock()
-        self.last_subscription_time = 0.0
+        # time.monotonic() of the last subscription, None before the first. Not 0.0, since monotonic
+        # time can start near 0 at boot and the first subscription would wait.
+        self.last_subscription_time = None
         self.base_reconnect_delay = None
         self.reconnect_attempts = 0
         # MMSI to the ship type and voyage data from its last STATIC message, so POSITION packets can
@@ -191,9 +193,10 @@ class AisstreamInterface(Interface):
 
     def _send_subscription(self, websocket):
         with self.subscription_mutex:
-            wait = self.MIN_SUBSCRIPTION_INTERVAL - (time.monotonic() - self.last_subscription_time)
-            if wait > 0:
-                time.sleep(wait)
+            if self.last_subscription_time is not None:
+                wait = self.MIN_SUBSCRIPTION_INTERVAL - (time.monotonic() - self.last_subscription_time)
+                if wait > 0:
+                    time.sleep(wait)
             # A str is sent as a single, unfragmented text frame
             websocket.send(build_subscription(self.api_key, self._subscription_boxes(), self.mmsi_filter))
             self.last_subscription_time = time.monotonic()
