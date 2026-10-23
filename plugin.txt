@@ -3,18 +3,22 @@
 # Ship AIS data from aisstream.io
 #
 # Store your aisstream.io API key in Admin Console -> Secrets as AISSTREAM_API_KEY
-# before installing. The bounding box limits which ships are received; the whole
-# world is hundreds of messages a second, so keep it to the area you care about.
-# The default covers the ports of Los Angeles and Long Beach.
+# before installing. Ships are received in the active areas of responsibility
+# (AORs). The DEFAULT AOR is the box below, which covers the ports of Los Angeles
+# and Long Beach. active_aors can also name the built in DoD combatant command
+# AORs: CENTCOM AFRICOM EUCOM INDOPACOM NORTHCOM SOUTHCOM, or WORLD. The whole
+# world is hundreds of messages a second, which is a lot to store.
 VARIABLE ais_target_name AIS
 VARIABLE latitude_min 33.4
 VARIABLE longitude_min -118.6
 VARIABLE latitude_max 34.0
 VARIABLE longitude_max -117.9
+VARIABLE active_aors DEFAULT
 
 TARGET AIS <%= ais_target_name %>
 
 INTERFACE <%= ais_target_name %>_INT openc3_cosmos_maritime_events/aisstream_interface.py
   MAP_TARGET <%= ais_target_name %>
   SECRET ENV AISSTREAM_API_KEY AISSTREAM_API_KEY API_KEY
-  OPTION BOUNDING_BOX <%= latitude_min %> <%= longitude_min %> <%= latitude_max %> <%= longitude_max %>
+  OPTION AOR DEFAULT BOX <%= latitude_min %> <%= longitude_min %> <%= latitude_max %> <%= longitude_max %>
+  OPTION ACTIVE_AOR <%= active_aors %>

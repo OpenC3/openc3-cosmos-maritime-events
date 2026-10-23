@@ -64,6 +64,14 @@ def test_position_report():
         "nav_status": 5,
         "ship_type": 0,
         "ship_category": "UNKNOWN",
+        "aor": "",
+        "call_sign": "",
+        "imo": 0,
+        "destination": "",
+        "draught": 0.0,
+        "length": 0,
+        "beam": 0,
+        "eta": "",
     }
 
 

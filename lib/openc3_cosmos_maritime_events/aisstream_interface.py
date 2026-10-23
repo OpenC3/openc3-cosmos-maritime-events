@@ -1,6 +1,8 @@
 # Receives ship AIS data from the aisstream.io WebSocket API.
 # See https://aisstream.io/documentation
 #
+# Ships are received in areas of responsibility (AORs), see aors.py.
+#
 # Get a free API key at https://aisstream.io (sign in with GitHub) and store it
 # in Admin Console -> Secrets as AISSTREAM_API_KEY. plugin.txt passes it to this
 # interface as the API_KEY option.
@@ -21,7 +23,22 @@ from websockets.sync.client import connect
 from openc3.interfaces.interface import Interface
 from openc3.utilities.logger import Logger
 from openc3.utilities.store import Store
-from openc3_cosmos_maritime_events.ais_messages import build_subscription, normalize, ship_category, validate_mmsi
+from openc3_cosmos_maritime_events.ais_messages import (
+    VOYAGE_DEFAULTS,
+    build_subscription,
+    normalize,
+    ship_category,
+    validate_mmsi,
+)
+from openc3_cosmos_maritime_events.aors import (
+    DOD_AORS,
+    find_aor,
+    make_index,
+    parse_aor,
+    preset,
+    subscription_boxes,
+    to_values,
+)
 
 
 class AisstreamInterface(Interface):
@@ -37,7 +54,18 @@ class AisstreamInterface(Interface):
         super().__init__()
         self.url = url
         self.api_key = None
-        self.bounding_boxes = []
+        # AORs from the AOR option, and ones defined at runtime by interface_cmd, which are kept in Redis
+        self.aors = {}
+        self.runtime_aors = {}
+        # AOR names to receive, None for every defined AOR. Set by the ACTIVE_AOR option and interface_cmd.
+        self.active_aor_names = None
+        # The ACTIVE_AOR option, which interface_cmd only overrides until the option changes
+        self.active_aor_option = None
+        self.active_aors = []
+        # find_aor indexes of the active AORs, and the AORs a POSITION is tagged with, see _update_active_aors
+        self.active_index = make_index([])
+        self.tag_index = make_index([])
+        self.aor_state_loaded = False
         self.mmsi_filter = []
         self.max_reconnect_delay = 300.0
         self.websocket = None
@@ -47,10 +75,10 @@ class AisstreamInterface(Interface):
         self.last_subscription_time = 0.0
         self.base_reconnect_delay = None
         self.reconnect_attempts = 0
-        # MMSI to AIS ship type from STATIC messages, so POSITION packets can carry the ship type.
-        # Kept in Redis as well since a ship only sends static data every 6 minutes.
-        self.ship_types = {}
-        self.ship_types_loaded = False
+        # MMSI to the ship type and voyage data from its last STATIC message, so POSITION packets can
+        # carry them. Kept in Redis as well since a ship only sends static data every 6 minutes.
+        self.ships = {}
+        self.ships_loaded = False
 
     def connection_string(self):
         return self.url
@@ -58,8 +86,9 @@ class AisstreamInterface(Interface):
     def connect(self):
         if not self.api_key:
             raise RuntimeError("AisstreamInterface requires the API_KEY option (see the AISSTREAM_API_KEY secret)")
-        if not self.bounding_boxes:
-            raise RuntimeError("AisstreamInterface requires at least one BOUNDING_BOX option")
+        self._load_aor_state()
+        if not self.active_aors:
+            raise RuntimeError("AisstreamInterface requires at least one AOR option or active AOR")
 
         # aisstream.io asks clients to reconnect with exponential backoff and
         # jitter. The interface microservice sleeps for reconnect_delay after
@@ -71,34 +100,89 @@ class AisstreamInterface(Interface):
         self.reconnect_delay = self._backoff_delay(self.reconnect_attempts)
 
         self.pending = []
-        if not self.ship_types_loaded:
-            for mmsi, ship_type in Store.hgetall(self._ship_types_key()).items():
-                self.ship_types[int(mmsi)] = int(ship_type)
-            self.ship_types_loaded = True
+        if not self.ships_loaded:
+            for mmsi, ship in Store.hgetall(self._redis_key("ships")).items():
+                self.ships[int(mmsi)] = json.loads(ship)
+            self.ships_loaded = True
         # permessage-deflate avoids the bandwidth limits aisstream.io applies to uncompressed connections
         self.websocket = connect(self.url, open_timeout=self.CONFIRMATION_TIMEOUT, compression="deflate")
         self._send_subscription(self.websocket)
         self._wait_for_confirmation(self.websocket)
         super().connect()
 
-    def _ship_types_key(self):
+    def _redis_key(self, suffix):
         # The interface microservice is named SCOPE__INTERFACE__NAME
         microservice_name = os.environ.get("OPENC3_MICROSERVICE_NAME")
         scope = microservice_name.split("__")[0] if microservice_name else os.environ.get("OPENC3_SCOPE", "DEFAULT")
-        return f"{scope}__{self.name}__ship_types"
+        return f"{scope}__{self.name}__{suffix}"
 
-    def _add_ship_type(self, normalized):
-        mmsi = normalized["mmsi"]
-        if normalized["msg_type"] == "STATIC":
-            ship_type = normalized["ship_type"]
-            # 0 is not available, keep the type the ship reported before
-            if ship_type and self.ship_types.get(mmsi) != ship_type:
-                self.ship_types[mmsi] = ship_type
-                Store.hset(self._ship_types_key(), str(mmsi), str(ship_type))
+    def _load_aor_state(self):
+        if self.aor_state_loaded:
+            return
+        for name, values in Store.hgetall(self._redis_key("aors")).items():
+            name = name.decode() if isinstance(name, bytes) else name
+            self.runtime_aors[name] = parse_aor(name, json.loads(values))
+        active = Store.get(self._redis_key("active_aors"))
+        if active is not None:
+            active = json.loads(active)
+            # A changed ACTIVE_AOR option, such as reinstalling with new active_aors, replaces interface_cmd's
+            if isinstance(active, dict) and active.get("option") == self.active_aor_option:
+                self.active_aor_names = active["names"]
+            else:
+                Store.delete(self._redis_key("active_aors"))
+        self.aor_state_loaded = True
+        self._update_active_aors()
+
+    def _find_aor(self, name):
+        name = str(name).upper()
+        return self.runtime_aors.get(name) or self.aors.get(name) or preset(name)
+
+    def _update_active_aors(self):
+        if self.active_aor_names is None:
+            names = list(dict.fromkeys(list(self.aors) + list(self.runtime_aors)))
         else:
-            ship_type = self.ship_types.get(mmsi, 0)
-            normalized["ship_type"] = ship_type
-            normalized["ship_category"] = ship_category(ship_type)
+            names = self.active_aor_names
+        # An active AOR deleted since doesn't exist any more
+        self.active_aors = [aor for aor in (self._find_aor(name) for name in names) if aor is not None]
+        # Tag with the first active AOR, or else the DoD combatant command, so a ship received through
+        # WORLD or a large AOR still says where it is. The DoD AORs cover the world so always match.
+        active_names = [aor["name"] for aor in self.active_aors]
+        tag_aors = [aor for aor in self.active_aors if aor["name"] != "WORLD"] + [
+            self._find_aor(name) for name in DOD_AORS if name not in active_names
+        ]
+        self.active_index = make_index(self.active_aors)
+        self.tag_index = make_index(tag_aors)
+
+    def _subscription_boxes(self):
+        return [box for aor in self.active_aors for box in subscription_boxes(aor)]
+
+    def _add_aor(self, normalized):
+        """Tags a POSITION with the AOR it's in, returns False to drop one outside every active AOR."""
+        if normalized["msg_type"] != "POSITION":
+            return True
+        latitude = normalized["latitude"]
+        longitude = normalized["longitude"]
+        if find_aor(self.active_index, latitude, longitude) is None:
+            # aisstream.io sends everything in the box around a POLYGON
+            return False
+        normalized["aor"] = find_aor(self.tag_index, latitude, longitude)
+        return True
+
+    def _add_ship(self, normalized):
+        mmsi = normalized["mmsi"]
+        known = self.ships.get(mmsi, {})
+        if normalized["msg_type"] == "STATIC":
+            ship = {key: normalized[key] for key in VOYAGE_DEFAULTS}
+            # 0 is not available, keep the type the ship reported before
+            ship["ship_type"] = normalized["ship_type"] or known.get("ship_type", 0)
+            if ship != known:
+                self.ships[mmsi] = ship
+                Store.hset(self._redis_key("ships"), str(mmsi), json.dumps(ship))
+        else:
+            for key, default in VOYAGE_DEFAULTS.items():
+                normalized[key] = known.get(key, default)
+            normalized["ship_type"] = known.get("ship_type", 0)
+            normalized["ship_category"] = ship_category(normalized["ship_type"])
 
     def _backoff_delay(self, attempts):
         delay = min(self.max_reconnect_delay, self.base_reconnect_delay * (2 ** (attempts - 1)))
@@ -111,7 +195,7 @@ class AisstreamInterface(Interface):
             if wait > 0:
                 time.sleep(wait)
             # A str is sent as a single, unfragmented text frame
-            websocket.send(build_subscription(self.api_key, self.bounding_boxes, self.mmsi_filter))
+            websocket.send(build_subscription(self.api_key, self._subscription_boxes(), self.mmsi_filter))
             self.last_subscription_time = time.monotonic()
 
     def _wait_for_confirmation(self, websocket):
@@ -124,7 +208,7 @@ class AisstreamInterface(Interface):
                 message = self._decode(websocket.recv(timeout=remaining))
             except TimeoutError:
                 raise RuntimeError(
-                    "timeout waiting for aisstream.io SubscriptionConfirmation, check the API key and BOUNDING_BOX"
+                    "timeout waiting for aisstream.io SubscriptionConfirmation, check the API key and AORs"
                 ) from None
             except ConnectionClosed as error:
                 # aisstream.io closes the connection for an invalid key or too many connections
@@ -184,7 +268,9 @@ class AisstreamInterface(Interface):
             if self.reconnect_attempts:
                 self.reconnect_attempts = 0
                 self.reconnect_delay = self._backoff_delay(1)
-            self._add_ship_type(normalized)
+            if not self._add_aor(normalized):
+                continue
+            self._add_ship(normalized)
             data = json.dumps(normalized).encode()
             self.read_interface_base(data, None)
             return (data, None)
@@ -194,7 +280,8 @@ class AisstreamInterface(Interface):
 
     # Supported Options
     # API_KEY - aisstream.io API key, normally set through SECRET
-    # BOUNDING_BOX - lat1 lon1 lat2 lon2 corners of an area to receive, may be given multiple times
+    # AOR - NAME then BOX lat1 lon1 lat2 lon2 or POLYGON lat lon lat lon lat lon ... parts, may be given multiple times
+    # ACTIVE_AOR - AOR names to receive, including the built in ones in aors.PRESETS (default every AOR option)
     # MMSI - one or more nine digit MMSI to receive (200 max), may be given multiple times
     # MAX_RECONNECT_DELAY - longest delay in seconds between reconnect attempts (default 300)
     # (see Interface#set_option)
@@ -203,35 +290,63 @@ class AisstreamInterface(Interface):
         match option_name.upper():
             case "API_KEY":
                 self.api_key = option_values[0]
-            case "BOUNDING_BOX":
-                self.bounding_boxes.extend(self._parse_bounding_boxes(option_values[0:4]))
+            case "AOR":
+                aor = parse_aor(option_values[0], option_values[1:])
+                self.aors[aor["name"]] = aor
+                self._update_active_aors()
+            case "ACTIVE_AOR":
+                self.active_aor_option = [str(name).upper() for name in option_values]
+                self.active_aor_names = self.active_aor_option
+                self._update_active_aors()
             case "MMSI":
                 self.mmsi_filter = validate_mmsi(self.mmsi_filter + list(option_values))
             case "MAX_RECONNECT_DELAY":
                 self.max_reconnect_delay = float(option_values[0])
 
-    @staticmethod
-    def _parse_bounding_boxes(values):
-        if len(values) == 0 or len(values) % 4 != 0:
-            raise ValueError(f"BOUNDING_BOX requires lat1 lon1 lat2 lon2 for each box, got {values}")
-        values = [float(value) for value in values]
-        return [((values[i], values[i + 1]), (values[i + 2], values[i + 3])) for i in range(0, len(values), 4)]
-
-    # Replaces the active subscription while connected, for example from a script:
-    #   interface_cmd("AIS_INT", "BOUNDING_BOX", 33.4, -118.6, 34.0, -117.9)
+    # Changes the subscription while running, for example from a script:
+    #   interface_cmd("AIS_INT", "AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)  # Define or replace an AOR
+    #   interface_cmd("AIS_INT", "DELETE_AOR", "HORMUZ")
+    #   interface_cmd("AIS_INT", "ACTIVE_AOR", "HORMUZ", "CENTCOM")  # Only receive these, in the order AOR is tagged
+    #   interface_cmd("AIS_INT", "ACTIVE_AOR")  # Receive every defined AOR
     #   interface_cmd("AIS_INT", "MMSI", "367000001", "538000001")
     #   interface_cmd("AIS_INT", "MMSI")  # Clear the MMSI filter
-    # BOUNDING_BOX takes four values per box and replaces every box.
-    # Changes are lost when the plugin is reinstalled, edit the plugin variables for that.
+    # AORs and the active AORs are kept in Redis so they survive restarts and reinstalls, though
+    # reinstalling with a different ACTIVE_AOR option replaces the active AORs set here.
+    # The MMSI filter is lost when the plugin restarts.
     def interface_cmd(self, cmd_name, *cmd_args):
         super().interface_cmd(cmd_name, *cmd_args)
+        self._load_aor_state()
         match cmd_name.upper():
-            case "BOUNDING_BOX":
-                self.bounding_boxes = self._parse_bounding_boxes(cmd_args)
+            case "AOR":
+                if len(cmd_args) < 2:
+                    raise ValueError("AOR requires a NAME then BOX or POLYGON parts")
+                aor = parse_aor(cmd_args[0], cmd_args[1:])
+                self.runtime_aors[aor["name"]] = aor
+                Store.hset(self._redis_key("aors"), aor["name"], json.dumps(to_values(aor)))
+            case "DELETE_AOR":
+                name = str(cmd_args[0]).upper() if cmd_args else ""
+                if name in self.runtime_aors:
+                    del self.runtime_aors[name]
+                    Store.hdel(self._redis_key("aors"), name)
+                elif name in self.aors:
+                    raise ValueError(f"AOR {name} is an AOR option in plugin.txt, use ACTIVE_AOR to stop receiving it")
+                else:
+                    raise ValueError(f"Unknown AOR '{name}'")
+            case "ACTIVE_AOR":
+                names = [str(name).upper() for name in cmd_args]
+                for name in names:
+                    if self._find_aor(name) is None:
+                        raise ValueError(f"Unknown AOR '{name}'")
+                self.active_aor_names = names or None
+                active = {"names": self.active_aor_names, "option": self.active_aor_option}
+                Store.set(self._redis_key("active_aors"), json.dumps(active))
             case "MMSI":
                 self.mmsi_filter = validate_mmsi(list(cmd_args))
             case _:
                 return
+        self._update_active_aors()
+        if not self.active_aors:
+            Logger.warn(f"{self.name}: no active AORs, aisstream.io won't send any ships")
         websocket = self.websocket
         if websocket:
             self._send_subscription(websocket)
@@ -240,7 +355,8 @@ class AisstreamInterface(Interface):
         result = super().details()
         result["url"] = self.url
         result["api_key"] = "Set" if self.api_key else "Not Set"
-        result["bounding_boxes"] = self.bounding_boxes
+        result["aors"] = {name: to_values(aor) for name, aor in {**self.aors, **self.runtime_aors}.items()}
+        result["active_aors"] = [aor["name"] for aor in self.active_aors]
         result["mmsi_filter"] = self.mmsi_filter
         result["compression_enabled"] = self.compression_enabled
         result["max_reconnect_delay"] = self.max_reconnect_delay

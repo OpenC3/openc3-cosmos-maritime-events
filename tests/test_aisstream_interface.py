@@ -59,6 +59,19 @@ class FakeStore:
     def hset(self, key, field, value):
         self.hashes.setdefault(key, {})[field] = value
 
+    def hdel(self, key, field):
+        del self.hashes[key][field]
+
+    def get(self, key):
+        value = self.hashes.get(key)
+        return value.encode() if value is not None else None
+
+    def set(self, key, value):
+        self.hashes[key] = value
+
+    def delete(self, key):
+        self.hashes.pop(key, None)
+
 
 @pytest.fixture
 def store(monkeypatch):
@@ -73,7 +86,7 @@ def store(monkeypatch):
 def interface(monkeypatch, store):
     interface = AisstreamInterface()
     interface.set_option("API_KEY", ["KEY"])
-    interface.set_option("BOUNDING_BOX", ["33.4", "-118.6", "34.0", "-117.9"])
+    interface.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
     interface.MIN_SUBSCRIPTION_INTERVAL = 0
     return interface
 
@@ -101,7 +114,9 @@ def test_connect_sends_subscription_and_reads(monkeypatch, interface):
     ]
     assert interface.compression_enabled is True
     data, _ = interface.read_interface()
-    assert json.loads(data)["mmsi"] == 367000001
+    position = json.loads(data)
+    assert position["mmsi"] == 367000001
+    assert position["aor"] == "DEFAULT"
     # Closed connection reports lost
     assert interface.read_interface() == (None, None)
 
@@ -131,12 +146,12 @@ def test_error_message_raises(monkeypatch, interface):
         interface.connect()
 
 
-def test_requires_api_key_and_bounding_box():
+def test_requires_api_key_and_aor(store):
     interface = AisstreamInterface()
     with pytest.raises(RuntimeError, match="API_KEY"):
         interface.connect()
     interface.set_option("API_KEY", ["KEY"])
-    with pytest.raises(RuntimeError, match="BOUNDING_BOX"):
+    with pytest.raises(RuntimeError, match="at least one AOR"):
         interface.connect()
 
 
@@ -165,7 +180,7 @@ def test_reconnect_delay_backs_off_and_resets(monkeypatch, interface):
 def test_interface_cmd_replaces_subscription(monkeypatch, interface):
     websocket = use_frames(monkeypatch, [CONFIRMATION])
     interface.connect()
-    interface.interface_cmd("BOUNDING_BOX", 1, 2, 3, 4, 5, 6, 7, 8)
+    interface.interface_cmd("AOR", "DEFAULT", "BOX", 1, 2, 3, 4, "BOX", 5, 6, 7, 8)
     assert websocket.sent[-1]["BoundingBoxes"] == [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
     interface.interface_cmd("MMSI", "367000001")
     assert websocket.sent[-1]["FiltersShipMMSI"] == ["367000001"]
@@ -174,7 +189,9 @@ def test_interface_cmd_replaces_subscription(monkeypatch, interface):
     with pytest.raises(ValueError, match="nine digits"):
         interface.interface_cmd("MMSI", "123")
     with pytest.raises(ValueError, match="lat1 lon1 lat2 lon2"):
-        interface.interface_cmd("BOUNDING_BOX", 1, 2, 3)
+        interface.interface_cmd("AOR", "DEFAULT", "BOX", 1, 2, 3, 4, 5, 6)
+    with pytest.raises(ValueError, match="NAME then BOX or POLYGON"):
+        interface.interface_cmd("AOR", "DEFAULT")
 
 
 def test_details_hides_api_key(interface):
@@ -203,7 +220,7 @@ def test_subscription_updates_are_throttled(monkeypatch, interface):
     use_frames(monkeypatch, [CONFIRMATION])
     interface.connect()
     assert sleeps == []
-    interface.interface_cmd("BOUNDING_BOX", 1, 2, 3, 4)
+    interface.interface_cmd("AOR", "DEFAULT", "BOX", 1, 2, 3, 4)
     assert len(sleeps) == 1
     assert 0 < sleeps[0] <= 60.0
 
@@ -260,11 +277,11 @@ def test_set_option_mmsi_and_max_reconnect_delay(interface):
 
 
 def test_interface_cmd_while_disconnected(interface):
-    interface.interface_cmd("BOUNDING_BOX", 1, 2, 3, 4)
-    assert interface.bounding_boxes == [((1.0, 2.0), (3.0, 4.0))]
+    interface.interface_cmd("AOR", "DEFAULT", "BOX", 1, 2, 3, 4)
+    assert interface._subscription_boxes() == [((1.0, 2.0), (3.0, 4.0))]
     # Unknown commands are ignored
     interface.interface_cmd("UNKNOWN", 1)
-    assert interface.bounding_boxes == [((1.0, 2.0), (3.0, 4.0))]
+    assert interface._subscription_boxes() == [((1.0, 2.0), (3.0, 4.0))]
 
 
 def test_details_without_api_key():
@@ -283,22 +300,35 @@ def test_position_gets_ship_type_from_static(monkeypatch, interface, store):
     position = json.loads(data)
     assert position["ship_type"] == 70
     assert position["ship_category"] == "CARGO"
-    assert store.hashes == {"DEFAULT__AisstreamInterface__ship_types": {"367000001": "70"}}
+    assert json.loads(store.hashes["DEFAULT__AisstreamInterface__ships"]["367000001"]) == {
+        "ship_type": 70,
+        "call_sign": "",
+        "imo": 0,
+        "destination": "",
+        "draught": 0.0,
+        "length": 0,
+        "beam": 0,
+        "eta": "00-00 24:60",
+    }
 
 
-def test_ship_types_survive_restart(monkeypatch, interface, store):
+def test_ships_survive_restart(monkeypatch, interface, store):
     monkeypatch.setenv("OPENC3_MICROSERVICE_NAME", "OTHER__INTERFACE__AIS_INT")
     interface.name = "AIS_INT"
-    store.hset("OTHER__AIS_INT__ship_types", "367000001", "80")
+    store.hset("OTHER__AIS_INT__ships", "367000001", json.dumps({"ship_type": 80, "destination": "FUJAIRAH"}))
     use_frames(monkeypatch, [CONFIRMATION, POSITION])
     interface.connect()
     data, _ = interface.read_interface()
-    assert json.loads(data)["ship_category"] == "TANKER"
+    position = json.loads(data)
+    assert position["ship_category"] == "TANKER"
+    assert position["destination"] == "FUJAIRAH"
+    # Fields the stored ship doesn't have use the defaults
+    assert position["call_sign"] == ""
 
 
-def test_ship_types_key_falls_back_to_scope(monkeypatch, interface):
+def test_redis_key_falls_back_to_scope(monkeypatch, interface):
     monkeypatch.setenv("OPENC3_SCOPE", "OTHER")
-    assert interface._ship_types_key() == "OTHER__AisstreamInterface__ship_types"
+    assert interface._redis_key("ships") == "OTHER__AisstreamInterface__ships"
 
 
 def test_static_without_ship_type_keeps_known_type(monkeypatch, interface, store):
@@ -313,3 +343,166 @@ def test_static_without_ship_type_keeps_known_type(monkeypatch, interface, store
     assert json.loads(data)["ship_type"] == 70
     # Repeated and unknown types aren't written again
     assert store.hashes == {}
+
+
+def test_position_gets_voyage_data_from_static(monkeypatch, interface, store):
+    voyage = json.dumps(
+        {
+            "MessageType": "ShipStaticData",
+            "MetaData": {"MMSI": 367000001, "time_utc": "2024-01-01 00:00:00 +0000 UTC"},
+            "Message": {
+                "ShipStaticData": {
+                    "UserID": 367000001,
+                    "Type": 80,
+                    "CallSign": "WDA1234",
+                    "ImoNumber": 9811000,
+                    "Destination": "FUJAIRAH@@@",
+                    "MaximumStaticDraught": 12.5,
+                    "Dimension": {"A": 200, "B": 50, "C": 20, "D": 20},
+                    "Eta": {"Month": 3, "Day": 4, "Hour": 5, "Minute": 6},
+                }
+            },
+        }
+    )
+    use_frames(monkeypatch, [CONFIRMATION, voyage, POSITION])
+    interface.connect()
+    interface.read_interface()
+    data, _ = interface.read_interface()
+    position = json.loads(data)
+    assert {key: position[key] for key in ("ship_category", "call_sign", "imo", "destination", "draught")} == {
+        "ship_category": "TANKER",
+        "call_sign": "WDA1234",
+        "imo": 9811000,
+        "destination": "FUJAIRAH",
+        "draught": 12.5,
+    }
+    assert (position["length"], position["beam"], position["eta"]) == (250, 40, "03-04 05:06")
+
+
+# Inside the Persian Gulf, so inside CENTCOM
+GULF_POSITION = POSITION.replace('"Latitude": 33.7, "Longitude": -118.2', '"Latitude": 26.5, "Longitude": 56.3')
+# Inside the box around CENTCOM but in the Mediterranean off Greece, so outside CENTCOM itself
+GREECE_POSITION = POSITION.replace('"Latitude": 33.7, "Longitude": -118.2', '"Latitude": 37.0, "Longitude": 25.0')
+
+
+def test_polygon_aor_drops_positions_outside_it(monkeypatch, interface, store):
+    interface.interface_cmd("ACTIVE_AOR", "CENTCOM")
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    # Subscribed to the box around the polygon
+    assert len(websocket.sent[0]["BoundingBoxes"]) == 1
+    websocket.frames = [GREECE_POSITION, POSITION, GULF_POSITION]
+    data, _ = interface.read_interface()
+    assert json.loads(data)["aor"] == "CENTCOM"
+
+
+def test_first_active_aor_is_tagged(monkeypatch, interface, store):
+    interface.interface_cmd("AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ", "CENTCOM")
+    use_frames(monkeypatch, [CONFIRMATION, GULF_POSITION, STATIC])
+    interface.connect()
+    data, _ = interface.read_interface()
+    assert json.loads(data)["aor"] == "HORMUZ"
+    # STATIC has no position so isn't filtered by AOR
+    data, _ = interface.read_interface()
+    assert json.loads(data)["msg_type"] == "STATIC"
+
+
+def test_aors_survive_restart(monkeypatch, interface, store):
+    monkeypatch.setenv("OPENC3_MICROSERVICE_NAME", "OTHER__INTERFACE__AIS_INT")
+    interface.name = "AIS_INT"
+    interface.interface_cmd("AOR", "hormuz", "box", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ", "CENTCOM")
+    assert json.loads(store.hashes["OTHER__AIS_INT__aors"]["HORMUZ"]) == ["BOX", 24.5, 54.5, 27.5, 58.0]
+    assert json.loads(store.hashes["OTHER__AIS_INT__active_aors"]) == {"names": ["HORMUZ", "CENTCOM"], "option": None}
+
+    restarted = AisstreamInterface()
+    restarted.name = "AIS_INT"
+    restarted.set_option("API_KEY", ["KEY"])
+    restarted.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
+    use_frames(monkeypatch, [CONFIRMATION])
+    restarted.connect()
+    assert restarted.details()["active_aors"] == ["HORMUZ", "CENTCOM"]
+    assert restarted.details()["aors"] == {
+        "DEFAULT": ["BOX", 33.4, -118.6, 34.0, -117.9],
+        "HORMUZ": ["BOX", 24.5, 54.5, 27.5, 58.0],
+    }
+
+
+def test_active_aor_defaults_to_every_aor(interface, store):
+    interface.interface_cmd("AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ")
+    assert interface.details()["active_aors"] == ["HORMUZ"]
+    interface.interface_cmd("ACTIVE_AOR")
+    assert interface.details()["active_aors"] == ["DEFAULT", "HORMUZ"]
+    # Every AOR is kept too, so it still overrides the ACTIVE_AOR option after a restart
+    assert json.loads(store.hashes["DEFAULT__AisstreamInterface__active_aors"]) == {"names": None, "option": None}
+    with pytest.raises(ValueError, match="Unknown AOR 'NOWHERE'"):
+        interface.interface_cmd("ACTIVE_AOR", "NOWHERE")
+
+
+def test_delete_aor(interface, store):
+    interface.interface_cmd("AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ", "DEFAULT")
+    interface.interface_cmd("DELETE_AOR", "HORMUZ")
+    assert store.hashes["DEFAULT__AisstreamInterface__aors"] == {}
+    # The deleted AOR stops being active
+    assert interface.details()["active_aors"] == ["DEFAULT"]
+    with pytest.raises(ValueError, match="AOR option in plugin.txt"):
+        interface.interface_cmd("DELETE_AOR", "DEFAULT")
+    with pytest.raises(ValueError, match="Unknown AOR ''"):
+        interface.interface_cmd("DELETE_AOR")
+
+
+def test_no_active_aors_warns(monkeypatch, interface, store):
+    warnings = []
+
+    class FakeLogger:
+        warn = staticmethod(warnings.append)
+
+    monkeypatch.setattr(aisstream_interface, "Logger", FakeLogger)
+    interface.interface_cmd("AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ")
+    interface.interface_cmd("DELETE_AOR", "HORMUZ")
+    assert warnings == ["AisstreamInterface: no active AORs, aisstream.io won't send any ships"]
+
+
+def test_changed_active_aor_option_replaces_interface_cmd(monkeypatch, interface, store):
+    interface.set_option("ACTIVE_AOR", ["DEFAULT"])
+    interface.interface_cmd("ACTIVE_AOR", "CENTCOM")
+
+    # Restarted with the same option keeps CENTCOM
+    same = AisstreamInterface()
+    same.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
+    same.set_option("ACTIVE_AOR", ["DEFAULT"])
+    same._load_aor_state()
+    assert same.details()["active_aors"] == ["CENTCOM"]
+
+    # Reinstalled with active_aors WORLD uses WORLD and forgets CENTCOM
+    reinstalled = AisstreamInterface()
+    reinstalled.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
+    reinstalled.set_option("ACTIVE_AOR", ["WORLD"])
+    reinstalled._load_aor_state()
+    assert reinstalled.details()["active_aors"] == ["WORLD"]
+    assert "DEFAULT__AisstreamInterface__active_aors" not in store.hashes
+
+
+def test_old_active_aors_format_is_dropped(interface, store):
+    store.set("DEFAULT__AisstreamInterface__active_aors", json.dumps(["CENTCOM"]))
+    interface._load_aor_state()
+    assert interface.details()["active_aors"] == ["DEFAULT"]
+
+
+def test_world_is_tagged_with_the_dod_aor(monkeypatch, interface, store):
+    interface.interface_cmd("ACTIVE_AOR", "WORLD")
+    use_frames(monkeypatch, [CONFIRMATION, GULF_POSITION, POSITION])
+    interface.connect()
+    assert [json.loads(interface.read_interface()[0])["aor"] for _ in range(2)] == ["CENTCOM", "NORTHCOM"]
+
+
+def test_active_aors_are_tagged_before_dod_aors(monkeypatch, interface, store):
+    interface.interface_cmd("AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)
+    interface.interface_cmd("ACTIVE_AOR", "HORMUZ", "WORLD")
+    use_frames(monkeypatch, [CONFIRMATION, GULF_POSITION, POSITION])
+    interface.connect()
+    assert [json.loads(interface.read_interface()[0])["aor"] for _ in range(2)] == ["HORMUZ", "NORTHCOM"]

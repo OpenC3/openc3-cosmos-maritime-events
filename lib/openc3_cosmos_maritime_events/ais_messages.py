@@ -43,6 +43,9 @@ SHIP_CATEGORY_RANGES = (
     (80, 89, "TANKER"),
 )
 
+# Static and voyage data from STATIC, with the values POSITION has before a ship's first STATIC
+VOYAGE_DEFAULTS = {"call_sign": "", "imo": 0, "destination": "", "draught": 0.0, "length": 0, "beam": 0, "eta": ""}
+
 # aisstream.io subscription limit
 MAX_MMSI_FILTER = 200
 
@@ -164,9 +167,12 @@ def normalize(message):
             "heading": heading,
             "bearing": bearing(heading, cog, sog),
             "nav_status": body.get("NavigationalStatus", NAV_STATUS_UNDEFINED),
-            # Only static data has the ship type, AisstreamInterface fills these in from earlier STATIC messages
+            # Only static data has these, AisstreamInterface fills them in from the ship's last STATIC
             "ship_type": 0,
             "ship_category": ship_category(0),
+            **VOYAGE_DEFAULTS,
+            # AisstreamInterface fills in the AOR the ship is in
+            "aor": "",
         }
 
     if message_type in STATIC_TYPES:
