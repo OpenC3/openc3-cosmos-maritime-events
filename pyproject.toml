@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 # Add your plugin's Python dependencies here, then run `uv lock` and commit the
 # resulting uv.lock so COSMOS installs the same versions every time.
-dependencies = []
+dependencies = [
+    "shapely>=2.2.0",
+]
 
 [dependency-groups]
 # Development and test only. COSMOS installs plugin dependencies with --no-dev,
