@@ -48,3 +48,16 @@ A ship's AIS ship type code grouped as CARGO, TANKER, PASSENGER, HIGH_SPEED, FIS
 
 **Subscription**:
 The message telling aisstream.io which boxes, MMSIs and message types to send. Replaced whenever the active AORs or MMSI filter change.
+
+## Screens
+
+**Summary**:
+The SUMMARY packet: counts of the ships with a POSITION in the active AORs within the ship timeout, sent every summary interval.
+_Avoid_: stats, status
+
+**Watchlist**:
+Up to 8 ships chosen by MMSI, each always reported in the same slot of the WATCH packet.
+_Avoid_: MMSI filter (that limits what aisstream.io sends, the watchlist only chooses what WATCH reports)
+
+**Slot**:
+One of the watchlist's 8 fixed positions in WATCH, items WATCH_n_*. A ship keeps its slot while it's watched.

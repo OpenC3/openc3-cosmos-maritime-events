@@ -112,3 +112,114 @@ TELEMETRY AIS STATIC BIG_ENDIAN "Ship static and voyage data from AIS Class A"
     UNITS Seconds s
   ITEM PACKET_TIME 0 0 DERIVED "Python time based on TIMESECONDS"
     READ_CONVERSION openc3/conversions/unix_time_conversion.py TIMESECONDS
+
+<%
+  # Counts in SUMMARY, in the order of lib/openc3_cosmos_maritime_events/fleet.py
+  summary_counts = [
+    ["SHIPS", "Ships with a POSITION in the active AORs within SHIP_TIMEOUT, 15 minutes by default"],
+    ["CLASS_A", "Ships with an AIS Class A transponder"],
+    ["CLASS_B", "Ships with an AIS Class B transponder"],
+    ["UNDER_WAY", "Ships moving at 0.5 knots or more"],
+    ["STOPPED", "Ships moving under 0.5 knots or not reporting speed"],
+    ["AT_ANCHOR", "Ships whose crew set NAV_STATUS to AT_ANCHOR"],
+    ["MOORED", "Ships whose crew set NAV_STATUS to MOORED"],
+  ]
+  categories = %w(CARGO TANKER PASSENGER HIGH_SPEED FISHING SPECIAL PLEASURE OTHER UNKNOWN)
+  dod_aors = %w(CENTCOM AFRICOM EUCOM INDOPACOM NORTHCOM SOUTHCOM)
+  summary_counts += categories.map { |category| [category, "Ships with SHIP_CATEGORY #{category}"] }
+  summary_counts += dod_aors.map { |aor| [aor, "Ships in the #{aor} combatant command AOR, whatever AOR they are tagged with"] }
+  summary_template = { "msg_type" => "SUMMARY", "time" => 0.0, "message_rate" => 0.0 }
+  summary_counts.each { |name, _| summary_template[name.downcase] = 0 }
+%>
+TELEMETRY AIS SUMMARY BIG_ENDIAN "Counts of the ships seen recently in the active AORs, sent every SUMMARY_INTERVAL, 10 seconds by default"
+  ACCESSOR JsonAccessor
+  TEMPLATE '<%= summary_template.to_json %>'
+  APPEND_ID_ITEM MSG_TYPE 64 STRING "SUMMARY" "Message type"
+    KEY $.msg_type
+<% summary_counts.each do |name, description| %>
+  APPEND_ITEM <%= name %> 32 UINT "<%= description %>"
+    KEY $.<%= name.downcase %>
+<% end %>
+  APPEND_ITEM MESSAGE_RATE 32 FLOAT "POSITION and STATIC messages received in the active AORs per second since the last SUMMARY"
+    KEY $.message_rate
+    FORMAT_STRING "%0.1f"
+    UNITS "Messages per second" msg/s
+  APPEND_ITEM TIMESECONDS 64 FLOAT "Time the summary was made, UNIX seconds"
+    KEY $.time
+    UNITS Seconds s
+  ITEM PACKET_TIME 0 0 DERIVED "Python time based on TIMESECONDS"
+    READ_CONVERSION openc3/conversions/unix_time_conversion.py TIMESECONDS
+
+<%
+  # Must match WATCH_SLOTS in lib/openc3_cosmos_maritime_events/fleet.py
+  watch_slots = 8
+  watch_template = { "msg_type" => "WATCH", "time" => 0.0 }
+  (1..watch_slots).each do |n|
+    watch_template.merge!(
+      "watch_#{n}_mmsi" => 0, "watch_#{n}_ship_name" => "", "watch_#{n}_ship_category" => "UNKNOWN",
+      "watch_#{n}_latitude" => 0.0, "watch_#{n}_longitude" => 0.0, "watch_#{n}_sog" => 0.0,
+      "watch_#{n}_bearing" => 511, "watch_#{n}_compass" => 16, "watch_#{n}_nav_status" => 15,
+      "watch_#{n}_aor" => "", "watch_#{n}_destination" => "", "watch_#{n}_eta" => "", "watch_#{n}_age" => -1
+    )
+  end
+  compass_points = %w(N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW)
+%>
+TELEMETRY AIS WATCH BIG_ENDIAN "Latest report from each watched ship, each in its own slot. Sent when a watched ship reports and with every SUMMARY"
+  ACCESSOR JsonAccessor
+  TEMPLATE '<%= watch_template.to_json %>'
+  APPEND_ID_ITEM MSG_TYPE 64 STRING "WATCH" "Message type"
+    KEY $.msg_type
+<% (1..watch_slots).each do |n| %>
+  APPEND_ITEM WATCH_<%= n %>_MMSI 32 UINT "MMSI of watched ship <%= n %>, 0 for an empty slot"
+    KEY $.watch_<%= n %>_mmsi
+  APPEND_ITEM WATCH_<%= n %>_SHIP_NAME 160 STRING "Ship name, blank until the ship reports"
+    KEY $.watch_<%= n %>_ship_name
+  APPEND_ITEM WATCH_<%= n %>_SHIP_CATEGORY 80 STRING "SHIP_TYPE grouped as CARGO, TANKER, PASSENGER, HIGH_SPEED, FISHING, SPECIAL, PLEASURE, OTHER or UNKNOWN"
+    KEY $.watch_<%= n %>_ship_category
+  APPEND_ITEM WATCH_<%= n %>_LATITUDE 64 FLOAT "Latitude from the ship's last POSITION, WGS 84, north positive"
+    KEY $.watch_<%= n %>_latitude
+    UNITS Degrees deg
+  APPEND_ITEM WATCH_<%= n %>_LONGITUDE 64 FLOAT "Longitude from the ship's last POSITION, WGS 84, east positive"
+    KEY $.watch_<%= n %>_longitude
+    UNITS Degrees deg
+  APPEND_ITEM WATCH_<%= n %>_SOG 32 FLOAT "Speed over ground from the ship's last POSITION. 102.3 is not available"
+    KEY $.watch_<%= n %>_sog
+    UNITS Knots kn
+  APPEND_ITEM WATCH_<%= n %>_BEARING 16 UINT "BEARING from the ship's last POSITION: HEADING, or COG when there's no heading"
+    KEY $.watch_<%= n %>_bearing
+    STATE N/A 511
+  APPEND_ITEM WATCH_<%= n %>_COMPASS 8 UINT "BEARING as the nearest of 16 compass points, for the compass arrow images"
+    KEY $.watch_<%= n %>_compass
+<% compass_points.each_with_index do |point, index| %>
+    STATE <%= point %> <%= index %>
+<% end %>
+    STATE N/A 16
+  APPEND_ITEM WATCH_<%= n %>_NAV_STATUS 8 UINT "Navigational status from the ship's last POSITION"
+    KEY $.watch_<%= n %>_nav_status
+    STATE UNDER_WAY_USING_ENGINE 0
+    STATE AT_ANCHOR 1
+    STATE NOT_UNDER_COMMAND 2
+    STATE RESTRICTED_MANOEUVRABILITY 3
+    STATE CONSTRAINED_BY_DRAUGHT 4
+    STATE MOORED 5
+    STATE AGROUND 6
+    STATE ENGAGED_IN_FISHING 7
+    STATE UNDER_WAY_SAILING 8
+    STATE AIS_SART 14
+    STATE UNDEFINED 15
+  APPEND_ITEM WATCH_<%= n %>_AOR 240 STRING "AOR tag from the ship's last POSITION"
+    KEY $.watch_<%= n %>_aor
+  APPEND_ITEM WATCH_<%= n %>_DESTINATION 160 STRING "Destination from the ship's last STATIC"
+    KEY $.watch_<%= n %>_destination
+  APPEND_ITEM WATCH_<%= n %>_ETA 96 STRING "ETA at the destination from the ship's last STATIC, MM-DD HH:MM UTC"
+    KEY $.watch_<%= n %>_eta
+  APPEND_ITEM WATCH_<%= n %>_AGE 32 INT "Seconds since the ship's last POSITION"
+    KEY $.watch_<%= n %>_age
+    STATE NOT_SEEN -1
+    UNITS Seconds s
+<% end %>
+  APPEND_ITEM TIMESECONDS 64 FLOAT "Time of the watched ship's report, or the SUMMARY it was sent with, UNIX seconds"
+    KEY $.time
+    UNITS Seconds s
+  ITEM PACKET_TIME 0 0 DERIVED "Python time based on TIMESECONDS"
+    READ_CONVERSION openc3/conversions/unix_time_conversion.py TIMESECONDS

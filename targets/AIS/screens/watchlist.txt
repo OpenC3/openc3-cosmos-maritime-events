@@ -1,0 +1,26 @@
+SCREEN AUTO AUTO 1.0
+
+TITLE "Watchlist"
+
+LABEL "Choose up to 8 ships with the WATCH interface command, see the README. Ships only report while in an active AOR."
+
+<% t = target_name %>
+<% fields = %w(MMSI SHIP_CATEGORY NAV_STATUS SOG BEARING LATITUDE LONGITUDE AOR DESTINATION ETA AGE) %>
+MATRIXBYCOLUMNS 4 5
+<% (1..8).each do |n| %>
+  VERTICALBOX "Watch <%= n %>"
+    HORIZONTAL
+      CANVAS 64 64
+        CANVASIMAGEVALUE <%= t %> WATCH WATCH_<%= n %>_COMPASS RAW "compass_na.png" 0 0 64 64
+<% (0..15).each do |point| %>
+          SETTING IMAGE <%= point %> "compass_<%= format('%02d', point) %>.png" 0 0 64 64
+<% end %>
+      END
+      VALUE <%= t %> WATCH WATCH_<%= n %>_SHIP_NAME CONVERTED 20
+    END
+<% fields.each do |field| %>
+    LABELVALUE <%= t %> WATCH WATCH_<%= n %>_<%= field %>
+<% end %>
+  END
+<% end %>
+END

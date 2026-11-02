@@ -23,11 +23,13 @@ class FakeWebSocket:
         self.frames = [frame.encode() if isinstance(frame, str) else frame for frame in frames]
         self.sent = []
         self.closed = False
+        self.timeouts = []
 
     def send(self, message):
         self.sent.append(json.loads(message))
 
     def recv(self, timeout=None):
+        self.timeouts.append(timeout)
         if not self.frames:
             raise ConnectionClosedOK(None, None)
         frame = self.frames.pop(0)
@@ -509,3 +511,140 @@ def test_active_aors_are_tagged_before_dod_aors(monkeypatch, interface, store):
     use_frames(monkeypatch, [CONFIRMATION, GULF_POSITION, POSITION])
     interface.connect()
     assert [json.loads(interface.read_interface()[0])["aor"] for _ in range(2)] == ["HORMUZ", "NORTHCOM"]
+
+
+class Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(aisstream_interface.time, "monotonic", clock)
+    return clock
+
+
+def read_packet(interface):
+    data, _ = interface.read_interface()
+    return json.loads(data) if data is not None else None
+
+
+def test_summary_is_sent_every_interval(monkeypatch, interface, clock):
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    websocket.frames = [POSITION.encode()]
+    assert read_packet(interface)["msg_type"] == "POSITION"
+    # recv waits no longer than until the next summary
+    assert websocket.timeouts[-1] == 10.0
+    clock.now += 10.0
+    summary = read_packet(interface)
+    assert summary["msg_type"] == "SUMMARY"
+    assert summary["ships"] == 1
+    assert summary["northcom"] == 1
+    assert summary["message_rate"] == 0.1
+    assert read_packet(interface)["msg_type"] == "WATCH"
+    # Waiting for a message times out when the next summary is due
+    recv = websocket.recv
+
+    def recv_until_summary(timeout=None):
+        websocket.recv = recv
+        clock.now += timeout
+        raise TimeoutError
+
+    websocket.recv = recv_until_summary
+    assert read_packet(interface)["msg_type"] == "SUMMARY"
+    assert read_packet(interface)["msg_type"] == "WATCH"
+    assert read_packet(interface) is None
+
+
+def test_recv_timeout_when_summary_is_overdue(monkeypatch, interface, clock):
+    use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    clock.now += 60.0
+    assert interface._recv_timeout() == 0.0
+
+
+def test_summary_interval_zero_disables_summary(monkeypatch, interface, clock):
+    interface.set_option("SUMMARY_INTERVAL", ["0"])
+    interface.set_option("SHIP_TIMEOUT", ["60"])
+    assert interface.fleet.timeout == 60.0
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    clock.now += 100.0
+    websocket.frames = [POSITION.encode()]
+    assert read_packet(interface)["msg_type"] == "POSITION"
+    assert websocket.timeouts[-1] is None
+    assert read_packet(interface) is None
+    details = interface.details()
+    assert details["summary_interval"] == 0.0
+    assert details["ship_timeout"] == 60.0
+    assert details["watch"] == []
+
+
+def test_watched_ship_sends_watch_after_its_position(monkeypatch, interface, store, clock):
+    interface.set_option("WATCH", ["367000001"])
+    interface.set_option("WATCH", ["538000001"])
+    assert interface.watchlist.mmsi == ["367000001", "538000001"]
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    websocket.frames = [POSITION.encode()]
+    assert read_packet(interface)["msg_type"] == "POSITION"
+    watch = read_packet(interface)
+    assert watch["msg_type"] == "WATCH"
+    assert watch["watch_1_mmsi"] == 367000001
+    assert watch["watch_1_ship_name"] == "TEST"
+    assert watch["watch_1_age"] == 0
+    assert watch["watch_2_mmsi"] == 538000001
+    assert watch["watch_2_age"] == -1
+    assert interface.details()["watch"] == ["367000001", "538000001"]
+
+
+def test_bad_watch_option_raises(interface):
+    with pytest.raises(ValueError, match="nine digits"):
+        interface.set_option("WATCH", ["123"])
+
+
+def test_interface_cmd_watch_survives_restart(monkeypatch, interface, store, clock):
+    interface.set_option("WATCH", ["367000001"])
+    interface.interface_cmd("WATCH", "538000001", 259000420)
+    # Sent straight away so screens show the new ships
+    watch = read_packet(interface)
+    assert watch["watch_1_mmsi"] == 538000001
+    assert watch["watch_2_mmsi"] == 259000420
+    assert interface.watchlist.mmsi == ["538000001", "259000420"]
+
+    restarted = AisstreamInterface()
+    restarted.set_option("API_KEY", ["KEY"])
+    restarted.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
+    restarted.set_option("WATCH", ["367000001"])
+    use_frames(monkeypatch, [CONFIRMATION])
+    restarted.connect()
+    assert restarted.watchlist.mmsi == ["538000001", "259000420"]
+
+    interface.interface_cmd("WATCH")
+    assert interface.watchlist.mmsi == []
+
+
+def test_changed_watch_option_replaces_interface_cmd(monkeypatch, interface, store, clock):
+    interface.interface_cmd("WATCH", "538000001")
+    restarted = AisstreamInterface()
+    restarted.set_option("API_KEY", ["KEY"])
+    restarted.set_option("AOR", ["DEFAULT", "BOX", "33.4", "-118.6", "34.0", "-117.9"])
+    restarted.set_option("WATCH", ["367000001"])
+    use_frames(monkeypatch, [CONFIRMATION])
+    restarted.connect()
+    assert restarted.watchlist.mmsi == ["367000001"]
+    assert store.get(restarted._redis_key("watch")) is None
+
+
+def test_watch_fills_in_known_voyage_data(monkeypatch, interface, store, clock):
+    websocket = use_frames(monkeypatch, [CONFIRMATION])
+    interface.connect()
+    websocket.frames = [STATIC.encode()]
+    assert read_packet(interface)["msg_type"] == "STATIC"
+    interface.interface_cmd("WATCH", "367000001")
+    assert read_packet(interface)["watch_1_ship_category"] == "CARGO"

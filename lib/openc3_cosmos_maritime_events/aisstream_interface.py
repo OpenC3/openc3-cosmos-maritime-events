@@ -39,6 +39,7 @@ from openc3_cosmos_maritime_events.aors import (
     subscription_boxes,
     to_values,
 )
+from openc3_cosmos_maritime_events.fleet import Fleet, Watchlist
 
 
 class AisstreamInterface(Interface):
@@ -81,6 +82,19 @@ class AisstreamInterface(Interface):
         # carry them. Kept in Redis as well since a ship only sends static data every 6 minutes.
         self.ships = {}
         self.ships_loaded = False
+        # Ships seen recently, counted in the SUMMARY packet every summary_interval seconds (0 for never)
+        self.fleet = Fleet()
+        self.summary_interval = 10.0
+        # time.monotonic() of the last and next SUMMARY, set on the first connect
+        self.last_summary_time = None
+        self.next_summary_time = None
+        # Ships reported in the WATCH packet. Set by the WATCH option and interface_cmd, kept in Redis.
+        self.watchlist = Watchlist()
+        # The WATCH option, which interface_cmd only overrides until the option changes
+        self.watch_option = []
+        self.watch_loaded = False
+        # SUMMARY and WATCH packets waiting to be returned by read_interface
+        self.outgoing = []
 
     def connection_string(self):
         return self.url
@@ -106,6 +120,10 @@ class AisstreamInterface(Interface):
             for mmsi, ship in Store.hgetall(self._redis_key("ships")).items():
                 self.ships[int(mmsi)] = json.loads(ship)
             self.ships_loaded = True
+        self._load_watch_state()
+        if self.last_summary_time is None:
+            self.last_summary_time = time.monotonic()
+            self.next_summary_time = self.last_summary_time + self.summary_interval
         # permessage-deflate avoids the bandwidth limits aisstream.io applies to uncompressed connections
         self.websocket = connect(self.url, open_timeout=self.CONFIRMATION_TIMEOUT, compression="deflate")
         self._send_subscription(self.websocket)
@@ -134,6 +152,21 @@ class AisstreamInterface(Interface):
                 Store.delete(self._redis_key("active_aors"))
         self.aor_state_loaded = True
         self._update_active_aors()
+
+    def _load_watch_state(self):
+        if self.watch_loaded:
+            return
+        mmsi = self.watch_option
+        watch = Store.get(self._redis_key("watch"))
+        if watch is not None:
+            watch = json.loads(watch)
+            # A changed WATCH option, such as reinstalling with new watch_mmsi, replaces interface_cmd's
+            if watch["option"] == self.watch_option:
+                mmsi = watch["mmsi"]
+            else:
+                Store.delete(self._redis_key("watch"))
+        self.watchlist.set(mmsi, self.ships)
+        self.watch_loaded = True
 
     def _find_aor(self, name):
         name = str(name).upper()
@@ -250,8 +283,37 @@ class AisstreamInterface(Interface):
             self.websocket = None
         super().disconnect()
 
+    def _summary_due(self, now):
+        # Not before the first connect sets next_summary_time
+        return self.summary_interval > 0 and self.next_summary_time is not None and now >= self.next_summary_time
+
+    def _queue_summary(self, now):
+        self.outgoing.append(self.fleet.summary(now, now - self.last_summary_time, time.time()))
+        # Sent with every SUMMARY as well, so AGE counts up between reports
+        self.outgoing.append(self.watchlist.packet(now, time.time()))
+        self.last_summary_time = now
+        self.next_summary_time = now + self.summary_interval
+
+    def _recv_timeout(self):
+        """Seconds to wait for a message before the next SUMMARY is due, None to wait forever."""
+        if self.summary_interval <= 0:
+            return None
+        # Only called once connected, which sets next_summary_time
+        assert self.next_summary_time is not None
+        return max(0.0, self.next_summary_time - time.monotonic())
+
+    def _return(self, packet):
+        data = json.dumps(packet).encode()
+        self.read_interface_base(data, None)
+        return (data, None)
+
     def read_interface(self):
         while True:
+            now = time.monotonic()
+            if self._summary_due(now):
+                self._queue_summary(now)
+            if self.outgoing:
+                return self._return(self.outgoing.pop(0))
             if self.pending:
                 normalized = self.pending.pop(0)
             else:
@@ -259,7 +321,10 @@ class AisstreamInterface(Interface):
                 if websocket is None:
                     return (None, None)
                 try:
-                    message = self._decode(websocket.recv())
+                    message = self._decode(websocket.recv(timeout=self._recv_timeout()))
+                except TimeoutError:
+                    # Time for a SUMMARY
+                    continue
                 except ConnectionClosed as error:
                     Logger.warn(f"{self.name}: aisstream.io connection closed: {error}")
                     return (None, None)
@@ -274,9 +339,11 @@ class AisstreamInterface(Interface):
             if not self._add_aor(normalized):
                 continue
             self._add_ship(normalized)
-            data = json.dumps(normalized).encode()
-            self.read_interface_base(data, None)
-            return (data, None)
+            now = time.monotonic()
+            self.fleet.update(normalized, now)
+            if self.watchlist.update(normalized, now):
+                self.outgoing.append(self.watchlist.packet(now, normalized["time"]))
+            return self._return(normalized)
 
     def write_interface(self, data, extra=None):
         raise RuntimeError("AisstreamInterface does not support commands")
@@ -287,6 +354,9 @@ class AisstreamInterface(Interface):
     # ACTIVE_AOR - AOR names to receive, including the built in ones in aors.PRESETS (default every AOR option)
     # MMSI - one or more nine digit MMSI to receive (200 max), may be given multiple times
     # MAX_RECONNECT_DELAY - longest delay in seconds between reconnect attempts (default 300)
+    # SUMMARY_INTERVAL - seconds between SUMMARY packets, 0 for none (default 10)
+    # SHIP_TIMEOUT - seconds after its last POSITION a ship stops being counted in SUMMARY (default 900)
+    # WATCH - up to 8 nine digit MMSI to report in the WATCH packet, may be given multiple times
     # (see Interface#set_option)
     def set_option(self, option_name, option_values):
         super().set_option(option_name, option_values)
@@ -305,6 +375,14 @@ class AisstreamInterface(Interface):
                 self.mmsi_filter = validate_mmsi(self.mmsi_filter + list(option_values))
             case "MAX_RECONNECT_DELAY":
                 self.max_reconnect_delay = float(option_values[0])
+            case "SUMMARY_INTERVAL":
+                self.summary_interval = float(option_values[0])
+            case "SHIP_TIMEOUT":
+                self.fleet.timeout = float(option_values[0])
+            case "WATCH":
+                self.watch_option = self.watch_option + [str(mmsi) for mmsi in option_values]
+                # Checked here so a bad option fails the install, not the first connect
+                self.watchlist.set(self.watch_option, self.ships)
 
     # Changes the subscription while running, for example from a script:
     #   interface_cmd("AIS_INT", "AOR", "HORMUZ", "BOX", 24.5, 54.5, 27.5, 58.0)  # Define or replace an AOR
@@ -313,11 +391,20 @@ class AisstreamInterface(Interface):
     #   interface_cmd("AIS_INT", "ACTIVE_AOR")  # Receive every defined AOR
     #   interface_cmd("AIS_INT", "MMSI", "367000001", "538000001")
     #   interface_cmd("AIS_INT", "MMSI")  # Clear the MMSI filter
+    #   interface_cmd("AIS_INT", "WATCH", "367000001", "538000001")  # Report these ships in WATCH
+    #   interface_cmd("AIS_INT", "WATCH")  # Clear the watchlist
     # AORs and the active AORs are kept in Redis so they survive restarts and reinstalls, though
-    # reinstalling with a different ACTIVE_AOR option replaces the active AORs set here.
+    # reinstalling with a different ACTIVE_AOR option replaces the active AORs set here. The
+    # watchlist is kept the same way.
     # The MMSI filter is lost when the plugin restarts.
     def interface_cmd(self, cmd_name, *cmd_args):
         super().interface_cmd(cmd_name, *cmd_args)
+        if cmd_name.upper() == "WATCH":
+            self._load_watch_state()
+            self.watchlist.set(list(cmd_args), self.ships)
+            Store.set(self._redis_key("watch"), json.dumps({"mmsi": self.watchlist.mmsi, "option": self.watch_option}))
+            self.outgoing.append(self.watchlist.packet(time.monotonic(), time.time()))
+            return
         self._load_aor_state()
         match cmd_name.upper():
             case "AOR":
@@ -363,6 +450,9 @@ class AisstreamInterface(Interface):
         result["mmsi_filter"] = self.mmsi_filter
         result["compression_enabled"] = self.compression_enabled
         result["max_reconnect_delay"] = self.max_reconnect_delay
+        result["summary_interval"] = self.summary_interval
+        result["ship_timeout"] = self.fleet.timeout
+        result["watch"] = self.watchlist.mmsi
         if "API_KEY" in result["options"]:
             del result["options"]["API_KEY"]
         return result

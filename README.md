@@ -59,9 +59,37 @@ every AOR in one call, about a microsecond per position.
 |---|---|---|
 | `AIS POSITION` | `PositionReport` (Class A), `StandardClassBPositionReport`, `ExtendedClassBPositionReport` | `MMSI`, `SHIP_NAME`, `AIS_CLASS`, `LATITUDE`, `LONGITUDE`, `SOG`, `COG`, `HEADING`, `BEARING`, `NAV_STATUS`, `SHIP_TYPE`, `SHIP_CATEGORY`, `AOR`, `CALL_SIGN`, `IMO`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
 | `AIS STATIC` | `ShipStaticData` (Class A) | `MMSI`, `SHIP_NAME`, `CALL_SIGN`, `IMO`, `SHIP_TYPE`, `SHIP_CATEGORY`, `DESTINATION`, `DRAUGHT`, `LENGTH`, `BEAM`, `ETA` |
+| `AIS SUMMARY` | Made by the interface every 10 seconds | `SHIPS`, `CLASS_A`, `CLASS_B`, `UNDER_WAY`, `STOPPED`, `AT_ANCHOR`, `MOORED`, a count per ship category (`CARGO`, `TANKER`, ...), a count per combatant command (`CENTCOM`, `EUCOM`, ...), `MESSAGE_RATE` |
+| `AIS WATCH` | Made by the interface when a watched ship reports, and with every `SUMMARY` | For each of 8 slots: `WATCH_n_MMSI`, `_SHIP_NAME`, `_SHIP_CATEGORY`, `_LATITUDE`, `_LONGITUDE`, `_SOG`, `_BEARING`, `_COMPASS`, `_NAV_STATUS`, `_AOR`, `_DESTINATION`, `_ETA`, `_AGE` |
 
 Packet time is the time aisstream.io received the message. Positions reporting "not available"
 (latitude 91 or longitude 181) are dropped.
+
+## Screens
+
+`POSITION` is one packet that every ship overwrites, so a screen showing it only ever shows the last ship received.
+The interface makes two more packets for screens, which work without OrbitView or any mapping software.
+
+**AIS SUMMARY** shows how many ships are in the active AORs, by movement, AIS class, category and combatant
+command, with graphs of the last hour. It counts every ship with a `POSITION` in the last 15 minutes. The combatant
+command counts use where the ship is, not its `AOR` tag, so they mean the same whatever AORs are active.
+
+**AIS WATCHLIST** shows up to 8 chosen ships, each in its own box with a compass arrow along its `BEARING`, its
+latest position, speed, status and destination, and `AGE`, the seconds since its last position. Choose the ships in
+`plugin.txt`, or while running (see below):
+
+```
+OPTION WATCH 367000001 538000001
+```
+
+A watched ship only reports while it's in an active AOR. aisstream.io can't subscribe to "these AORs plus these
+ships", so to follow a ship anywhere, activate `WORLD` and set an MMSI filter with the same ships.
+
+| Option | Default | Description |
+|---|---|---|
+| `SUMMARY_INTERVAL` | `10` | Seconds between `SUMMARY` packets, `0` for none |
+| `SHIP_TIMEOUT` | `900` | Seconds after its last `POSITION` a ship stops being counted |
+| `WATCH` | none | Up to 8 MMSI to report in `WATCH`, may be given more than once |
 
 ## Displaying ships in OrbitView
 
@@ -105,11 +133,14 @@ interface_cmd("AIS_INT", "ACTIVE_AOR", "HORMUZ", "CENTCOM")  # Only receive thes
 interface_cmd("AIS_INT", "ACTIVE_AOR")  # Receive every defined AOR
 interface_cmd("AIS_INT", "MMSI", "367000001", "538000001")  # Only these ships, 200 max
 interface_cmd("AIS_INT", "MMSI")  # Clear the MMSI filter
+interface_cmd("AIS_INT", "WATCH", "367000001", "538000001")  # Ships for the watchlist screen, 8 max
+interface_cmd("AIS_INT", "WATCH")  # Clear the watchlist
 ```
 
 The interface sends at most one subscription a second, since aisstream.io closes connections that update faster.
 AORs defined this way and the active AORs are kept in Redis, so they last through restarts and reinstalls. Reinstalling
-with a different `active_aors` replaces the active AORs set this way. The MMSI filter lasts until the plugin restarts.
+with a different `active_aors` replaces the active AORs set this way. The watchlist is kept the same way, and a
+changed `WATCH` option replaces it. The MMSI filter lasts until the plugin restarts.
 
 ## Connection behavior
 

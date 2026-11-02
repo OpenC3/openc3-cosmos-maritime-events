@@ -1,0 +1,39 @@
+SCREEN AUTO AUTO 1.0
+
+TITLE "Ship Summary"
+
+<% t = target_name %>
+HORIZONTAL
+  VERTICALBOX "Ships in the active AORs"
+<% %w(SHIPS UNDER_WAY STOPPED AT_ANCHOR MOORED CLASS_A CLASS_B MESSAGE_RATE).each do |item| %>
+    LABELVALUE <%= t %> SUMMARY <%= item %>
+<% end %>
+  END
+  VERTICALBOX "By category"
+<% %w(CARGO TANKER PASSENGER HIGH_SPEED FISHING SPECIAL PLEASURE OTHER UNKNOWN).each do |item| %>
+    LABELVALUE <%= t %> SUMMARY <%= item %>
+<% end %>
+  END
+  VERTICALBOX "By combatant command"
+<% %w(CENTCOM AFRICOM EUCOM INDOPACOM NORTHCOM SOUTHCOM).each do |item| %>
+    LABELVALUE <%= t %> SUMMARY <%= item %>
+<% end %>
+  END
+END
+
+VERTICALBOX "Ships, last hour"
+  LINEGRAPH <%= t %> SUMMARY SHIPS
+    SETTING ITEM <%= t %> SUMMARY UNDER_WAY
+    SETTING ITEM <%= t %> SUMMARY STOPPED
+    SETTING HISTORY 1h
+    SETTING SIZE 900 250
+END
+
+VERTICALBOX "Ships by category, last hour"
+  LINEGRAPH <%= t %> SUMMARY CARGO
+<% %w(TANKER PASSENGER HIGH_SPEED FISHING SPECIAL PLEASURE).each do |item| %>
+    SETTING ITEM <%= t %> SUMMARY <%= item %>
+<% end %>
+    SETTING HISTORY 1h
+    SETTING SIZE 900 250
+END
