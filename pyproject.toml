@@ -1,14 +1,12 @@
 [project]
 name = "openc3-cosmos-maritime-events"
-version = "0.1.0"
+version = "1.0.0"
 description = "OpenC3 openc3-cosmos-maritime-events plugin Python dependencies"
 readme = "README.md"
 requires-python = ">=3.11"
 # Add your plugin's Python dependencies here, then run `uv lock` and commit the
 # resulting uv.lock so COSMOS installs the same versions every time.
-dependencies = [
-    "shapely>=2.2.0",
-]
+dependencies = ["shapely>=2.2.0"]
 
 [dependency-groups]
 # Development and test only. COSMOS installs plugin dependencies with --no-dev,
@@ -16,13 +14,7 @@ dependencies = [
 # written into this template would still be here whenever you generated this
 # plugin, holding you on stale tooling. Commit the uv.lock for reproducible
 # versions, and add a pin here only if you need a specific one.
-dev = [
-    "coverage",
-    "openc3",
-    "pytest",
-    "ruff",
-    "ty",
-]
+dev = ["coverage", "openc3", "pytest", "ruff", "ty"]
 
 [tool.uv]
 # This file declares dependencies only — it is not a buildable package. COSMOS
@@ -117,12 +109,12 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "W", "C4", "SIM"]
 ignore = [
-    "E402",   # Module level import not at top of file
-    "E501",   # Line too long (handled by the formatter)
-    "F402",   # Import shadowed by loop var
-    "F403",   # Star imports used - the documented way to import the COSMOS API
-    "F405",   # Name may be undefined due to star import
-    "N815",   # Mixed case variable in class scope
+    "E402", # Module level import not at top of file
+    "E501", # Line too long (handled by the formatter)
+    "F402", # Import shadowed by loop var
+    "F403", # Star imports used - the documented way to import the COSMOS API
+    "F405", # Name may be undefined due to star import
+    "N815", # Mixed case variable in class scope
 ]
 
 [tool.ruff.lint.isort]
