@@ -9,9 +9,9 @@ Gem::Specification.new do |s|
     static data from the aisstream.io WebSocket API as COSMOS telemetry.
   EOF
   s.licenses = 'MIT'
-  s.authors = ['Anonymous']
-  s.email = ['name@domain.com']
-  s.homepage = 'https://github.com/OpenC3/cosmos'
+  s.authors = ['OpenC3, Inc.']
+  s.email = ['support@openc3.com']
+  s.homepage = 'https://github.com/OpenC3/openc3-cosmos-maritime-events'
   s.platform = Gem::Platform::RUBY
   s.required_ruby_version = '>= 3.0'
 
@@ -31,7 +31,7 @@ Gem::Specification.new do |s|
   s.metadata = {
     # These fields are used when you submit your plugin to the OpenC3 Store at store.openc3.com
     # See this help page for more detail: https://store.openc3.com/help/guidelines
-    "source_code_uri" => "https://github.com/your-github/plugin-repo",
+    "source_code_uri" => "https://github.com/OpenC3/openc3-cosmos-maritime-events",
     "openc3_store_title" => "Maritime Events",
     "openc3_store_description" => "Live ship AIS positions and voyage data from aisstream.io as COSMOS telemetry.",
     "openc3_store_keywords" => "ais, ship, maritime, vessel, tracking, aisstream",
