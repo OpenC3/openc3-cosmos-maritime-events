@@ -1,8 +1,8 @@
 import pytest
 
 from openc3_cosmos_maritime_events.aors import (
-    DOD_AORS,
     contains,
+    dod_aors,
     find_aor,
     make_index,
     parse_aor,
@@ -74,8 +74,12 @@ def test_find_aor_returns_first_match():
 
 
 def test_preset():
-    assert preset("centcom")["name"] == "CENTCOM"
-    assert contains(preset("WORLD"), -90, 180)
+    centcom = preset("centcom")
+    world = preset("WORLD")
+    assert centcom is not None
+    assert centcom["name"] == "CENTCOM"
+    assert world is not None
+    assert contains(world, -90, 180)
     assert preset("NOWHERE") is None
 
 
@@ -102,12 +106,12 @@ def test_preset():
     ],
 )
 def test_dod_presets(place, latitude, longitude, command):
-    aors = [preset(name) for name in DOD_AORS]
+    aors = dod_aors()
     assert [aor["name"] for aor in aors if contains(aor, latitude, longitude)] == [command], place
 
 
 def test_dod_presets_cover_the_world_once():
-    aors = [preset(name) for name in DOD_AORS]
+    aors = dod_aors()
     # Off whole degrees, since points on a shared edge are in both
     for latitude in range(-89, 90, 2):
         for longitude in range(-179, 180, 2):

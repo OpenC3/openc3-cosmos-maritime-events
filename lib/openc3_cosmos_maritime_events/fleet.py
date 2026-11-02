@@ -7,16 +7,20 @@
 #
 # Kept free of COSMOS imports so it can be unit tested without a running COSMOS.
 
+from collections.abc import Iterable, Mapping
+from typing import Any
+
 from openc3_cosmos_maritime_events.ais_messages import (
     BEARING_NOT_AVAILABLE,
     MIN_UNDERWAY_SOG,
     NAV_STATUS_UNDEFINED,
     SHIP_CATEGORY_RANGES,
     SOG_NOT_AVAILABLE,
+    Normalized,
     ship_category,
     validate_mmsi,
 )
-from openc3_cosmos_maritime_events.aors import DOD_AORS, find_aor, make_index, preset
+from openc3_cosmos_maritime_events.aors import DOD_AORS, dod_aors, find_aor, make_index
 
 
 SHIP_CATEGORIES = list(dict.fromkeys(category for _, _, category in SHIP_CATEGORY_RANGES)) + ["OTHER", "UNKNOWN"]
@@ -30,28 +34,28 @@ COMPASS_NOT_AVAILABLE = 16
 AGE_NOT_SEEN = -1
 
 
-def compass(bearing):
+def compass(bearing: int) -> int:
     """Returns the nearest of the 16 compass points to a bearing, 0 for north, clockwise."""
     if bearing == BEARING_NOT_AVAILABLE:
         return COMPASS_NOT_AVAILABLE
     return round(bearing / 22.5) % 16
 
 
-def is_under_way(sog):
+def is_under_way(sog: float) -> bool:
     return MIN_UNDERWAY_SOG <= sog < SOG_NOT_AVAILABLE
 
 
 class Fleet:
     """The latest state of every ship with a POSITION in the last timeout seconds."""
 
-    def __init__(self, timeout=900.0):
+    def __init__(self, timeout: float = 900.0) -> None:
         self.timeout = timeout
         # MMSI to the fields counted in the summary, and the time.monotonic() it was last seen
-        self.ships = {}
+        self.ships: dict[int, dict[str, Any]] = {}
         self.messages = 0
-        self.dod_index = make_index([preset(name) for name in DOD_AORS])
+        self.dod_index = make_index(dod_aors())
 
-    def update(self, normalized, now):
+    def update(self, normalized: Normalized, now: float) -> None:
         """Records a POSITION or STATIC received in the active AORs."""
         self.messages += 1
         if normalized["msg_type"] != "POSITION":
@@ -66,7 +70,7 @@ class Fleet:
             "seen": now,
         }
 
-    def summary(self, now, elapsed, time):
+    def summary(self, now: float, elapsed: float, time: float) -> dict[str, Any]:
         """Returns the SUMMARY packet and forgets ships not seen within the timeout.
 
         elapsed is the seconds since the last summary, for the message rate. time is UNIX seconds.
@@ -93,7 +97,7 @@ class Fleet:
         return result
 
 
-def empty_slot(mmsi=0):
+def empty_slot(mmsi: int = 0) -> dict[str, Any]:
     return {
         "mmsi": mmsi,
         "ship_name": "",
@@ -114,14 +118,14 @@ def empty_slot(mmsi=0):
 class Watchlist:
     """Up to WATCH_SLOTS ships, each always reported in the same slot of the WATCH packet."""
 
-    def __init__(self):
-        self.slots = []
+    def __init__(self) -> None:
+        self.slots: list[dict[str, Any]] = []
 
     @property
-    def mmsi(self):
+    def mmsi(self) -> list[str]:
         return [str(slot["mmsi"]) for slot in self.slots]
 
-    def set(self, mmsi_list, known_ships):
+    def set(self, mmsi_list: Iterable[object], known_ships: Mapping[int, Mapping[str, Any]]) -> None:
         """Watches these ships in this order, filling in what's known from their last STATIC.
 
         Ships already watched keep their last position.
@@ -142,7 +146,7 @@ class Watchlist:
                     slot["eta"] = known["eta"]
             self.slots.append(slot)
 
-    def update(self, normalized, now):
+    def update(self, normalized: Normalized, now: float) -> bool:
         """Records a message from a watched ship, returns whether the ship is watched."""
         updated = False
         for slot in self.slots:
@@ -161,9 +165,9 @@ class Watchlist:
                 slot["seen"] = now
         return updated
 
-    def packet(self, now, time):
+    def packet(self, now: float, time: float) -> dict[str, Any]:
         """Returns the WATCH packet, AGE counted from now in time.monotonic() seconds."""
-        result = {"msg_type": "WATCH", "time": time}
+        result: dict[str, Any] = {"msg_type": "WATCH", "time": time}
         for number in range(1, WATCH_SLOTS + 1):
             slot = self.slots[number - 1] if number <= len(self.slots) else empty_slot()
             for key, value in slot.items():

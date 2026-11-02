@@ -11,11 +11,31 @@
 
 import functools
 import re
+from collections.abc import Iterable, Sequence
+from typing import TypedDict
 
 import numpy
 import shapely
 from shapely.validation import explain_validity
 
+
+# (latitude, longitude)
+Point = tuple[float, float]
+# BOX or POLYGON and its points
+Part = tuple[str, list[Point]]
+# Two opposite corners
+Box = tuple[Point, Point]
+
+
+class Aor(TypedDict):
+    name: str
+    parts: list[Part]
+    # The union of the parts, prepared for fast intersection tests
+    geometry: shapely.Geometry
+
+
+# AOR names and their geometries, from make_index
+Index = tuple[list[str], numpy.ndarray]
 
 AOR_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,29}$")
 PART_TYPES = ("BOX", "POLYGON")
@@ -106,29 +126,29 @@ PRESETS = {
 }
 
 
-def parse_aor(name, values):
+def parse_aor(name: object, values: Iterable[str | float]) -> Aor:
     """Returns an AOR from its name and parts, each BOX or POLYGON followed by latitude longitude values."""
     name = str(name).upper()
     if not AOR_NAME.match(name):
         raise ValueError(f"AOR name must be letters, digits and _ starting with a letter (30 max), got '{name}'")
-    parts = []
+    raw_parts: list[tuple[str, list[float]]] = []
     for value in values:
         if isinstance(value, str) and value.upper() in PART_TYPES:
-            parts.append((value.upper(), []))
-        elif not parts:
+            raw_parts.append((value.upper(), []))
+        elif not raw_parts:
             raise ValueError(f"AOR {name} must start with BOX or POLYGON, got '{value}'")
         else:
-            parts[-1][1].append(float(value))
-    if not parts:
+            raw_parts[-1][1].append(float(value))
+    if not raw_parts:
         raise ValueError(f"AOR {name} needs a BOX or POLYGON")
-    parts = [_parse_part(name, part_type, numbers) for part_type, numbers in parts]
+    parts = [_parse_part(name, part_type, numbers) for part_type, numbers in raw_parts]
     # One geometry for all the parts, prepared since it's tested against every position
     geometry = shapely.union_all([_geometry(name, part_type, points) for part_type, points in parts])
     shapely.prepare(geometry)
     return {"name": name, "parts": parts, "geometry": geometry}
 
 
-def _geometry(name, part_type, points):
+def _geometry(name: str, part_type: str, points: list[Point]) -> shapely.Geometry:
     # shapely is x, y so longitude, latitude
     if part_type == "BOX":
         (lat1, lon1), (lat2, lon2) = points
@@ -139,7 +159,7 @@ def _geometry(name, part_type, points):
     return polygon
 
 
-def _parse_part(name, part_type, numbers):
+def _parse_part(name: str, part_type: str, numbers: list[float]) -> Part:
     if len(numbers) % 2 != 0:
         raise ValueError(f"AOR {name} {part_type} needs latitude longitude pairs, got {len(numbers)} values")
     points = list(zip(numbers[0::2], numbers[1::2], strict=True))
@@ -154,34 +174,39 @@ def _parse_part(name, part_type, numbers):
     return (part_type, points)
 
 
-def to_values(aor):
+def to_values(aor: Aor) -> list[str | float]:
     """Returns the parts as the flat values parse_aor takes, for storing an AOR."""
-    values = []
+    values: list[str | float] = []
     for part_type, points in aor["parts"]:
         values.append(part_type)
         values.extend(value for point in points for value in point)
     return values
 
 
-def preset(name):
+def preset(name: object) -> Aor | None:
     """Returns the built in AOR with this name, or None."""
     return _preset(str(name).upper())
 
 
 # Building and preparing the geometry is the slow part, so each preset is only built once
 @functools.cache
-def _preset(name):
+def _preset(name: str) -> Aor | None:
     parts = PRESETS.get(name)
     if parts is None:
         return None
-    values = []
+    values: list[str | float] = []
     for part_type, points in parts:
         values.append(part_type)
         values.extend(value for point in points for value in point)
     return parse_aor(name, values)
 
 
-def subscription_boxes(aor):
+def dod_aors() -> list[Aor]:
+    """Returns the DoD combatant command presets."""
+    return [aor for aor in map(preset, DOD_AORS) if aor is not None]
+
+
+def subscription_boxes(aor: Aor) -> list[Box]:
     """Returns the boxes to subscribe aisstream.io to for an AOR."""
     boxes = []
     for _, points in aor["parts"]:
@@ -191,17 +216,17 @@ def subscription_boxes(aor):
     return boxes
 
 
-def contains(aor, latitude, longitude):
+def contains(aor: Aor, latitude: float, longitude: float) -> bool:
     """Returns whether a position is inside an AOR, including on its edge."""
     return bool(shapely.intersects_xy(aor["geometry"], longitude, latitude))
 
 
-def make_index(aors):
+def make_index(aors: Sequence[Aor]) -> Index:
     """Returns the AORs as find_aor takes them, built once since find_aor runs for every position."""
     return ([aor["name"] for aor in aors], numpy.array([aor["geometry"] for aor in aors], dtype=object))
 
 
-def find_aor(index, latitude, longitude):
+def find_aor(index: Index, latitude: float, longitude: float) -> str | None:
     """Returns the name of the first AOR in a make_index containing a position, or None.
 
     One shapely call tests every AOR, several times faster than a call per AOR.

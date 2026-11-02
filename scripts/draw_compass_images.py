@@ -18,7 +18,7 @@ ARROW = "#2563eb"
 NORTH = "#ef4444"
 
 
-def draw_ring():
+def draw_ring() -> tuple[Image.Image, ImageDraw.ImageDraw]:
     image = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     radius = CENTER - 3 * SCALE
@@ -33,16 +33,16 @@ def draw_ring():
     return image, draw
 
 
-def save(image, name):
+def save(image: Image.Image, name: str) -> None:
     image.resize((SIZE, SIZE), Image.Resampling.LANCZOS).save(f"{OUT}/{name}")
 
 
-def main():
+def main() -> None:
     for point in range(16):
         image, draw = draw_ring()
         bearing = math.radians(point * 22.5)
 
-        def at(radius, offset=0.0, bearing=bearing):
+        def at(radius: float, offset: float = 0.0, bearing: float = bearing) -> tuple[float, float]:
             angle = bearing + offset
             return (CENTER + radius * math.sin(angle), CENTER - radius * math.cos(angle))
 

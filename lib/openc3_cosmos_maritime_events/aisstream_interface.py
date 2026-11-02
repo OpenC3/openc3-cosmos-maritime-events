@@ -16,15 +16,17 @@ import os
 import random
 import threading
 import time
+from typing import Any
 
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import connect
+from websockets.sync.client import ClientConnection, connect
 
 from openc3.interfaces.interface import Interface
 from openc3.utilities.logger import Logger
 from openc3.utilities.store import Store
 from openc3_cosmos_maritime_events.ais_messages import (
     VOYAGE_DEFAULTS,
+    Normalized,
     build_subscription,
     normalize,
     ship_category,
@@ -32,6 +34,8 @@ from openc3_cosmos_maritime_events.ais_messages import (
 )
 from openc3_cosmos_maritime_events.aors import (
     DOD_AORS,
+    Aor,
+    Box,
     find_aor,
     make_index,
     parse_aor,
@@ -51,55 +55,55 @@ class AisstreamInterface(Interface):
     MIN_SUBSCRIPTION_INTERVAL = 1.0
 
     # @param url [String] aisstream.io WebSocket URL
-    def __init__(self, url="wss://stream.aisstream.io/v0/stream"):
+    def __init__(self, url: str = "wss://stream.aisstream.io/v0/stream") -> None:
         super().__init__()
         self.url = url
-        self.api_key = None
+        self.api_key: str | None = None
         # AORs from the AOR option, and ones defined at runtime by interface_cmd, which are kept in Redis
-        self.aors = {}
-        self.runtime_aors = {}
+        self.aors: dict[str, Aor] = {}
+        self.runtime_aors: dict[str, Aor] = {}
         # AOR names to receive, None for every defined AOR. Set by the ACTIVE_AOR option and interface_cmd.
-        self.active_aor_names = None
+        self.active_aor_names: list[str] | None = None
         # The ACTIVE_AOR option, which interface_cmd only overrides until the option changes
-        self.active_aor_option = None
-        self.active_aors = []
+        self.active_aor_option: list[str] | None = None
+        self.active_aors: list[Aor] = []
         # find_aor indexes of the active AORs, and the AORs a POSITION is tagged with, see _update_active_aors
         self.active_index = make_index([])
         self.tag_index = make_index([])
         self.aor_state_loaded = False
-        self.mmsi_filter = []
+        self.mmsi_filter: list[str] = []
         self.max_reconnect_delay = 300.0
-        self.websocket = None
-        self.compression_enabled = None
-        self.pending = []
+        self.websocket: ClientConnection | None = None
+        self.compression_enabled: bool | None = None
+        self.pending: list[Normalized] = []
         self.subscription_mutex = threading.Lock()
         # time.monotonic() of the last subscription, None before the first. Not 0.0, since monotonic
         # time can start near 0 at boot and the first subscription would wait.
-        self.last_subscription_time = None
-        self.base_reconnect_delay = None
+        self.last_subscription_time: float | None = None
+        self.base_reconnect_delay: float | None = None
         self.reconnect_attempts = 0
         # MMSI to the ship type and voyage data from its last STATIC message, so POSITION packets can
         # carry them. Kept in Redis as well since a ship only sends static data every 6 minutes.
-        self.ships = {}
+        self.ships: dict[int, dict[str, Any]] = {}
         self.ships_loaded = False
         # Ships seen recently, counted in the SUMMARY packet every summary_interval seconds (0 for never)
         self.fleet = Fleet()
         self.summary_interval = 10.0
         # time.monotonic() of the last and next SUMMARY, set on the first connect
-        self.last_summary_time = None
-        self.next_summary_time = None
+        self.last_summary_time: float | None = None
+        self.next_summary_time: float | None = None
         # Ships reported in the WATCH packet. Set by the WATCH option and interface_cmd, kept in Redis.
         self.watchlist = Watchlist()
         # The WATCH option, which interface_cmd only overrides until the option changes
-        self.watch_option = []
+        self.watch_option: list[str] = []
         self.watch_loaded = False
         # SUMMARY and WATCH packets waiting to be returned by read_interface
-        self.outgoing = []
+        self.outgoing: list[dict[str, Any]] = []
 
-    def connection_string(self):
+    def connection_string(self) -> str:
         return self.url
 
-    def connect(self):
+    def connect(self) -> None:
         if not self.api_key:
             raise RuntimeError("AisstreamInterface requires the API_KEY option (see the AISSTREAM_API_KEY secret)")
         self._load_aor_state()
@@ -130,13 +134,13 @@ class AisstreamInterface(Interface):
         self._wait_for_confirmation(self.websocket)
         super().connect()
 
-    def _redis_key(self, suffix):
+    def _redis_key(self, suffix: str) -> str:
         # The interface microservice is named SCOPE__INTERFACE__NAME
         microservice_name = os.environ.get("OPENC3_MICROSERVICE_NAME")
         scope = microservice_name.split("__")[0] if microservice_name else os.environ.get("OPENC3_SCOPE", "DEFAULT")
         return f"{scope}__{self.name}__{suffix}"
 
-    def _load_aor_state(self):
+    def _load_aor_state(self) -> None:
         if self.aor_state_loaded:
             return
         for name, values in Store.hgetall(self._redis_key("aors")).items():
@@ -153,7 +157,7 @@ class AisstreamInterface(Interface):
         self.aor_state_loaded = True
         self._update_active_aors()
 
-    def _load_watch_state(self):
+    def _load_watch_state(self) -> None:
         if self.watch_loaded:
             return
         mmsi = self.watch_option
@@ -168,11 +172,11 @@ class AisstreamInterface(Interface):
         self.watchlist.set(mmsi, self.ships)
         self.watch_loaded = True
 
-    def _find_aor(self, name):
+    def _find_aor(self, name: object) -> Aor | None:
         name = str(name).upper()
         return self.runtime_aors.get(name) or self.aors.get(name) or preset(name)
 
-    def _update_active_aors(self):
+    def _update_active_aors(self) -> None:
         if self.active_aor_names is None:
             names = list(dict.fromkeys(list(self.aors) + list(self.runtime_aors)))
         else:
@@ -183,15 +187,15 @@ class AisstreamInterface(Interface):
         # WORLD or a large AOR still says where it is. The DoD AORs cover the world so always match.
         active_names = [aor["name"] for aor in self.active_aors]
         tag_aors = [aor for aor in self.active_aors if aor["name"] != "WORLD"] + [
-            self._find_aor(name) for name in DOD_AORS if name not in active_names
+            aor for name in DOD_AORS if name not in active_names and (aor := self._find_aor(name)) is not None
         ]
         self.active_index = make_index(self.active_aors)
         self.tag_index = make_index(tag_aors)
 
-    def _subscription_boxes(self):
+    def _subscription_boxes(self) -> list[Box]:
         return [box for aor in self.active_aors for box in subscription_boxes(aor)]
 
-    def _add_aor(self, normalized):
+    def _add_aor(self, normalized: Normalized) -> bool:
         """Tags a POSITION with the AOR it's in, returns False to drop one outside every active AOR."""
         if normalized["msg_type"] != "POSITION":
             return True
@@ -203,7 +207,7 @@ class AisstreamInterface(Interface):
         normalized["aor"] = find_aor(self.tag_index, latitude, longitude)
         return True
 
-    def _add_ship(self, normalized):
+    def _add_ship(self, normalized: Normalized) -> None:
         mmsi = normalized["mmsi"]
         known = self.ships.get(mmsi, {})
         if normalized["msg_type"] == "STATIC":
@@ -219,12 +223,14 @@ class AisstreamInterface(Interface):
             normalized["ship_type"] = known.get("ship_type", 0)
             normalized["ship_category"] = ship_category(normalized["ship_type"])
 
-    def _backoff_delay(self, attempts):
+    def _backoff_delay(self, attempts: int) -> float:
         delay = min(self.max_reconnect_delay, self.base_reconnect_delay * (2 ** (attempts - 1)))
         # Equal jitter: somewhere between half and all of the backoff delay
         return delay / 2 + random.uniform(0, delay / 2)
 
-    def _send_subscription(self, websocket):
+    def _send_subscription(self, websocket: ClientConnection) -> None:
+        # Only called with a connection, which connect only opens with an API key
+        assert self.api_key is not None
         with self.subscription_mutex:
             if self.last_subscription_time is not None:
                 wait = self.MIN_SUBSCRIPTION_INTERVAL - (time.monotonic() - self.last_subscription_time)
@@ -234,7 +240,7 @@ class AisstreamInterface(Interface):
             websocket.send(build_subscription(self.api_key, self._subscription_boxes(), self.mmsi_filter))
             self.last_subscription_time = time.monotonic()
 
-    def _wait_for_confirmation(self, websocket):
+    def _wait_for_confirmation(self, websocket: ClientConnection) -> None:
         deadline = time.monotonic() + self.CONFIRMATION_TIMEOUT
         while True:
             remaining = deadline - time.monotonic()
@@ -264,7 +270,7 @@ class AisstreamInterface(Interface):
             if normalized is not None:
                 self.pending.append(normalized)
 
-    def _decode(self, frame):
+    def _decode(self, frame: str | bytes) -> dict[str, Any] | None:
         # aisstream.io sends binary frames containing UTF-8 JSON
         if isinstance(frame, bytes):
             frame = frame.decode("utf-8")
@@ -274,27 +280,29 @@ class AisstreamInterface(Interface):
             Logger.warn(f"{self.name}: dropping invalid JSON from aisstream.io")
             return None
 
-    def connected(self):
+    def connected(self) -> bool:
         return self.websocket is not None
 
-    def disconnect(self):
+    def disconnect(self) -> None:
         if self.websocket:
             self.websocket.close()
             self.websocket = None
         super().disconnect()
 
-    def _summary_due(self, now):
+    def _summary_due(self, now: float) -> bool:
         # Not before the first connect sets next_summary_time
         return self.summary_interval > 0 and self.next_summary_time is not None and now >= self.next_summary_time
 
-    def _queue_summary(self, now):
+    def _queue_summary(self, now: float) -> None:
+        # Only called once _summary_due, after the first connect sets last_summary_time
+        assert self.last_summary_time is not None
         self.outgoing.append(self.fleet.summary(now, now - self.last_summary_time, time.time()))
         # Sent with every SUMMARY as well, so AGE counts up between reports
         self.outgoing.append(self.watchlist.packet(now, time.time()))
         self.last_summary_time = now
         self.next_summary_time = now + self.summary_interval
 
-    def _recv_timeout(self):
+    def _recv_timeout(self) -> float | None:
         """Seconds to wait for a message before the next SUMMARY is due, None to wait forever."""
         if self.summary_interval <= 0:
             return None
@@ -302,12 +310,12 @@ class AisstreamInterface(Interface):
         assert self.next_summary_time is not None
         return max(0.0, self.next_summary_time - time.monotonic())
 
-    def _return(self, packet):
+    def _return(self, packet: dict[str, Any]) -> tuple[bytes, None]:
         data = json.dumps(packet).encode()
         self.read_interface_base(data, None)
         return (data, None)
 
-    def read_interface(self):
+    def read_interface(self) -> tuple[bytes | None, None]:
         while True:
             now = time.monotonic()
             if self._summary_due(now):
@@ -345,7 +353,7 @@ class AisstreamInterface(Interface):
                 self.outgoing.append(self.watchlist.packet(now, normalized["time"]))
             return self._return(normalized)
 
-    def write_interface(self, data, extra=None):
+    def write_interface(self, data: bytes, extra: Any = None) -> None:
         raise RuntimeError("AisstreamInterface does not support commands")
 
     # Supported Options
@@ -358,7 +366,7 @@ class AisstreamInterface(Interface):
     # SHIP_TIMEOUT - seconds after its last POSITION a ship stops being counted in SUMMARY (default 900)
     # WATCH - up to 8 nine digit MMSI to report in the WATCH packet, may be given multiple times
     # (see Interface#set_option)
-    def set_option(self, option_name, option_values):
+    def set_option(self, option_name: str, option_values: list[Any]) -> None:
         super().set_option(option_name, option_values)
         match option_name.upper():
             case "API_KEY":
@@ -397,7 +405,7 @@ class AisstreamInterface(Interface):
     # reinstalling with a different ACTIVE_AOR option replaces the active AORs set here. The
     # watchlist is kept the same way.
     # The MMSI filter is lost when the plugin restarts.
-    def interface_cmd(self, cmd_name, *cmd_args):
+    def interface_cmd(self, cmd_name: str, *cmd_args: Any) -> None:
         super().interface_cmd(cmd_name, *cmd_args)
         if cmd_name.upper() == "WATCH":
             self._load_watch_state()
@@ -441,7 +449,7 @@ class AisstreamInterface(Interface):
         if websocket:
             self._send_subscription(websocket)
 
-    def details(self):
+    def details(self) -> dict[str, Any]:
         result = super().details()
         result["url"] = self.url
         result["api_key"] = "Set" if self.api_key else "Not Set"

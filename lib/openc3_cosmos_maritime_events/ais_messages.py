@@ -5,7 +5,15 @@
 # aisstream.io message format: https://aisstream.io/documentation
 
 import json
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from typing import Any
+
+from openc3_cosmos_maritime_events.aors import Box
+
+
+# A message as the flat dict of a POSITION or STATIC packet, see normalize
+Normalized = dict[str, Any]
 
 
 # aisstream.io message types published as the POSITION packet, with the AIS class they come from
@@ -50,7 +58,7 @@ VOYAGE_DEFAULTS = {"call_sign": "", "imo": 0, "destination": "", "draught": 0.0,
 MAX_MMSI_FILTER = 200
 
 
-def validate_mmsi(mmsi_filter):
+def validate_mmsi(mmsi_filter: Iterable[object]) -> list[str]:
     """Returns the MMSI as the nine character strings aisstream.io requires."""
     result = [str(mmsi) for mmsi in mmsi_filter]
     for mmsi in result:
@@ -61,7 +69,12 @@ def validate_mmsi(mmsi_filter):
     return result
 
 
-def build_subscription(api_key, bounding_boxes, mmsi_filter=None, message_types=None):
+def build_subscription(
+    api_key: str,
+    bounding_boxes: Iterable[Box],
+    mmsi_filter: Sequence[object] | None = None,
+    message_types: list[str] | None = None,
+) -> str:
     """Builds the subscription message aisstream.io expects within 3 seconds of connecting.
 
     bounding_boxes is a list of ((lat1, lon1), (lat2, lon2)) corner pairs.
@@ -76,8 +89,10 @@ def build_subscription(api_key, bounding_boxes, mmsi_filter=None, message_types=
     return json.dumps(subscription)
 
 
-def parse_time_utc(time_utc):
+def parse_time_utc(time_utc: str | None) -> float:
     """Parses aisstream.io time such as '2022-12-29 18:22:32.318353 +0000 UTC' to UNIX seconds."""
+    if not isinstance(time_utc, str):
+        return datetime.now(UTC).timestamp()
     try:
         date, time = time_utc.split(" ")[0:2]
         if "." in time:
@@ -87,11 +102,11 @@ def parse_time_utc(time_utc):
         else:
             time = f"{time}.0"
         return datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC).timestamp()
-    except (AttributeError, ValueError):
+    except ValueError:
         return datetime.now(UTC).timestamp()
 
 
-def ship_category(ship_type):
+def ship_category(ship_type: int) -> str:
     """Returns the category of an AIS ship type code, UNKNOWN for 0 (not available)."""
     if not ship_type:
         return "UNKNOWN"
@@ -101,7 +116,7 @@ def ship_category(ship_type):
     return "OTHER"
 
 
-def bearing(heading, cog, sog):
+def bearing(heading: float, cog: float, sog: float) -> int:
     """Returns the direction a moving ship points, or BEARING_NOT_AVAILABLE when stopped or unknown.
 
     True heading is preferred since it is where the bow points, course over ground is
@@ -117,14 +132,14 @@ def bearing(heading, cog, sog):
     return BEARING_NOT_AVAILABLE
 
 
-def clean_text(value):
+def clean_text(value: object) -> str:
     """AIS pads text fields with '@' and spaces."""
     if not isinstance(value, str):
         return ""
     return value.replace("@", " ").strip()
 
 
-def normalize(message):
+def normalize(message: dict[str, Any]) -> Normalized | None:
     """Returns the flat dict for an aisstream.io message, or None if it should be dropped."""
     if "error" in message:
         raise RuntimeError(f"aisstream.io error: {message['error']}")

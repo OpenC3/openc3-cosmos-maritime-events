@@ -91,6 +91,7 @@ def test_class_b_position_report_has_undefined_nav_status():
         },
     }
     result = normalize(message)
+    assert result is not None
     assert result["ais_class"] == "B"
     assert result["ship_name"] == "SEA"
     assert result["heading"] == 511
@@ -125,7 +126,9 @@ def test_missing_mmsi_is_dropped():
 def test_missing_ship_name_is_blank():
     message = json.loads(json.dumps(POSITION_REPORT))
     del message["MetaData"]["ShipName"]
-    assert normalize(message)["ship_name"] == ""
+    result = normalize(message)
+    assert result is not None
+    assert result["ship_name"] == ""
 
 
 def test_ship_static_data():
