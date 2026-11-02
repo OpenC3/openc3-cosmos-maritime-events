@@ -20,6 +20,15 @@ build-gem VERSION="":
     rake build VERSION=$VERSION
     echo "Gem built successfully!"
     ls -lh *.gem 2>/dev/null || echo "No gem file found"
+    # The newest gem is the one just built: rake rewrites prerelease versions, so its name can't be predicted
+    GEM=$(ls -t *.gem 2>/dev/null | head -1)
+    if [ -n "$GEM" ]; then
+        if command -v sha256sum &> /dev/null; then
+            sha256sum "$GEM" | tee "$GEM.sha256"
+        else
+            shasum -a 256 "$GEM" | tee "$GEM.sha256"
+        fi
+    fi
 
 # Build COSMOS gem with auto-generated dev version (timestamp)
 # Pulls base version from pyproject.toml
